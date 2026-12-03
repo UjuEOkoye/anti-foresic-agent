@@ -113,6 +113,7 @@ script = [json.dumps({"thought": "judge", "action": "analyze", "alt_check": {
         a("system", pid_ev, "System.out: Removing file:"),
         a("acquisition", d.evidence[-1][0], "errors=0 (2/2)")]}}),   # a DIGEST line, citing the digest id
     json.dumps({"thought": "done", "action": "conclude", "verdict": "detected",
+                "claim": "a secure file-wiping operation was executed on this device",
                 "category": "artifact_wiping", "evidence_ids": [prefs_ev, pid_ev, sid],
                 "conclusion": "wipe executed"})]
 class R:

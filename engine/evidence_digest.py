@@ -45,6 +45,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from engine.case_inventory import CaseInventory
+
 from tools.read_logcat import _decode_log_bytes, _split_tag, _template, _PATH_RE, _TEMPLATE_PATH_RE
 
 # A file name: something with a short extension containing a letter (".jpeg", ".pdf").
@@ -92,21 +94,27 @@ class Digest:
     facts: dict = field(default_factory=dict)   # structured facts (for tests / reports)
 
 
-def build_digest(inventory: list[dict], catalog, dual) -> Digest:
+def build_digest(inventory: CaseInventory, catalog, dual) -> Digest:
     """
-    Read every primary artifact in full, extract facts, compute cross-artifact
-    links. `inventory` is main.scan_capture() output (excluded items skipped).
-    Every read goes through the allow-listed tool and the audit store.
+    Attempt each included artifact and extract facts from successful reads.
     """
-    def call(tool: str, **args) -> tuple[str, dict]:
-        raw = catalog.get(tool).handler(**args)
+    def call(tool: str, **args) -> tuple[str | None, dict]:
+        path = args["artifact_path"]
+        reason = inventory.authorize(tool, path)
+        raw = {"status": "rejected", "note": reason} if reason else catalog.get(tool).handler(**args)
+        status = raw["status"]
+        inventory.record_read(path, status)
+        if status != "ok":
+            dual.audit.record_failure(tool, args, raw)
+            coverage_limits.append(f"- {tool} on {path}: {status}. No facts from this operation.")
+            return None, raw
         bundle = dual.handle(tool, raw, keep_fields=None)
         return bundle["evidence"]["evidence_id"], raw
 
-    items = [i for i in inventory if not i.get("excluded")]
+    items = inventory.primary()
+    coverage_limits: list[str] = []
     lines: list[str] = []
     ev_list: list[tuple[str, str]] = []
-    read: set[str] = set()
     facts: dict = {"prefs": [], "usage": [], "tasks": [], "logcat": [], "links": {}}
 
     app_presence: dict[str, set[str]] = defaultdict(set)      # package -> artifact kinds
@@ -115,7 +123,9 @@ def build_digest(inventory: list[dict], catalog, dual) -> Digest:
     # ---- app-private stores (shared_prefs) ------------------------------------
     for it in [i for i in items if i["type"] == "shared_prefs"]:
         eid, raw = call("read_sharedprefs", artifact_path=it["path"])
-        read.add(it["path"]); ev_list.append((eid, f"shared_prefs {it['path']}"))
+        if eid is None:
+            continue
+        ev_list.append((eid, f"shared_prefs {it['path']}"))
         pth = Path(it["path"])
         for part in list(pth.parent.parts) + [pth.stem]:
             if _PKG_RE.fullmatch(part):
@@ -157,7 +167,9 @@ def build_digest(inventory: list[dict], catalog, dual) -> Digest:
     # ---- usage timeline -------------------------------------------------------
     for it in [i for i in items if i["type"] == "usage_stats"]:
         eid, raw = call("read_usagestats", artifact_path=it["path"])
-        read.add(it["path"]); ev_list.append((eid, f"usage_stats {it['path']}"))
+        if eid is None:
+            continue
+        ev_list.append((eid, f"usage_stats {it['path']}"))
         launched = [p for p in raw.get("packages", []) if (p.get("app_launch_count") or 0) > 0]
         acts: dict[str, list[str]] = defaultdict(list)
         for e in raw.get("events", []):
@@ -184,7 +196,9 @@ def build_digest(inventory: list[dict], catalog, dual) -> Digest:
     # ---- recent tasks ---------------------------------------------------------
     for it in [i for i in items if i["type"] == "recent_tasks"]:
         eid, raw = call("read_recent_tasks", artifact_path=it["path"])
-        read.add(it["path"]); ev_list.append((eid, f"recent_tasks {it['path']}"))
+        if eid is None:
+            continue
+        ev_list.append((eid, f"recent_tasks {it['path']}"))
         t = raw.get("task", {})
         facts["tasks"].append({"evidence_id": eid, "path": it["path"], "task": t})
         keep = {k: t[k] for k in ("real_activity", "calling_package", "affinity", "effective_uid",
@@ -198,10 +212,18 @@ def build_digest(inventory: list[dict], catalog, dual) -> Digest:
     # ---- system log -----------------------------------------------------------
     for it in [i for i in items if i["type"] == "logcat"]:
         eid, raw = call("read_logcat", artifact_path=it["path"])          # overview read
-        read.add(it["path"]); ev_list.append((eid, f"logcat overview {it['path']}"))
+        if eid is None:
+            continue
+        ev_list.append((eid, f"logcat overview {it['path']}"))
         try:
+            if inventory.authorize("read_logcat", it["path"]):
+                raise OSError("log path changed after the overview")
             text = _decode_log_bytes(Path(it["path"]).read_bytes())
-        except OSError:
+        except OSError as exc:
+            inventory.record_read(it["path"], "unreadable")
+            dual.audit.record_failure("distill_logcat", {"artifact_path": it["path"]},
+                                      {"status": "unreadable", "note": str(exc)})
+            coverage_limits.append(f"- logcat distillation failed for {it['path']}: unreadable.")
             continue
         pid_owner: dict[str, tuple[str, str]] = {}
         file_groups: dict[tuple, dict] = {}
@@ -234,8 +256,13 @@ def build_digest(inventory: list[dict], catalog, dual) -> Digest:
             # evidence: the exact lines, and the exact process-start line
             phrase = re.escape(tmpl.split(": ", 1)[-1].split("<")[0].strip())
             lid, lraw = call("read_logcat", artifact_path=it["path"], pattern=phrase)
+            if lid is None:
+                break
+            ev_list.append((lid, f"logcat lines '{tmpl}'"))
             sid, sraw = call("read_logcat", artifact_path=it["path"], pattern=f"Start proc {pid}:")
-            ev_list += [(lid, f"logcat lines '{tmpl}'"), (sid, f"logcat Start proc {pid}")]
+            if sid is None:
+                break
+            ev_list.append((sid, f"logcat Start proc {pid}"))
             start_line = (sraw.get("matches") or [{}])[0].get("text", "")
             for n in g["names"]:
                 file_names[n]["system log (pid %s)" % pid] = lid
@@ -277,10 +304,12 @@ def build_digest(inventory: list[dict], catalog, dual) -> Digest:
     if len(windows) >= 2:
         link_lines.append("- time windows (same normalised format): " + " | ".join(windows))
 
-    header = (f"=== CASE DIGEST (box 5: deterministic pre-pass; EVERY artifact read IN FULL; "
-              f"{len(read)} artifacts, {len(ev_list)} evidence records) ===\n"
-              "These are FACTS computed by code from the complete evidence (not guesses). Cite the "
-              "evidence ids shown; quoted text is exact. Use search_evidence for any detail.\n")
+    read = {item["path"] for item in items if item["status"] == "parsed"}
+    header = (f"=== CASE DIGEST (Box 4B: {len(read)}/{len(items)} included files parsed; "
+              f"{len(ev_list)} reader evidence records) ===\n"
+              f"Capture file coverage: {inventory.coverage_summary()}.\n"
+              "Facts below come from successful reader results. Cite the evidence IDs shown. "
+              "Use search_evidence to inspect preserved tool results.\n")
     body = "PER ARTIFACT:\n" + "\n".join(lines) + "\nCROSS-ARTIFACT LINKS (computed):\n" \
         + ("\n".join(link_lines) if link_lines else "- none found")
     # The digest is itself preserved as evidence (derived, deterministic, every line
@@ -288,6 +317,8 @@ def build_digest(inventory: list[dict], catalog, dual) -> Digest:
     did = dual.handle("box5_digest", {"digest": body, "facts": facts,
                                       "sources": [e for e, _ in ev_list]})["evidence"]["evidence_id"]
     ev_list.append((did, "box-5 case digest (derived from the evidence above)"))
-    text = (header + f"The digest itself is evidence [{did}]: to quote a digest line, cite [{did}] "
+    coverage_notes = ("Reader limitations:\n" + "\n".join(coverage_limits) + "\n") if coverage_limits else ""
+    text = (header + coverage_notes
+            + f"The digest itself is evidence [{did}]: to quote a digest line, cite [{did}] "
             "(or quote the original text and cite its source id).\n" + body)
     return Digest(text=text, read_paths=read, evidence=ev_list, facts=facts)

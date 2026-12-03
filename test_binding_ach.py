@@ -13,8 +13,10 @@ Proves, with NO LLM (real LLMReasoner + real loop, scripted model replies):
      "detected" is accepted — and the confidence comes from the GATE ("reduced"),
      NOT from the model, even though the model's prose claims "high".
   4. "detected" with an invented evidence id or an unknown category -> REFUSED.
-  5. "inconclusive" / "not_detected" need no ACH; a missing verdict is recorded
-     conservatively as "inconclusive" (prose cannot turn it into a detection).
+  5. "not_detected" needs a successful reader citation; "inconclusive" can
+     express uncertainty without evidence or ACH.
+  6. A detected verdict must repeat the claim actually evaluated by ACH.
+  7. Checking another claim cannot reset a previous confidence limit.
 """
 import json
 from engine.llm_reasoner import LLMReasoner
@@ -27,8 +29,13 @@ TOOL = ToolSchema(name="read_sharedprefs", purpose="Read shared_prefs.",
                   output=[FieldSpec("entries", FieldType.OBJECT, "kv")],
                   handler=lambda artifact_path: {"status": "ok", "artifact_path": artifact_path,
                                                  "entries": {"method": "3-pass overwrite"}})
+USAGE = ToolSchema(name="read_usagestats", purpose="Read usage stats.",
+                   args=[FieldSpec("artifact_path", FieldType.STRING, "p", required=True)],
+                   output=[FieldSpec("packages", FieldType.LIST, "packages")],
+                   handler=lambda artifact_path: {"status": "ok", "artifact_path": artifact_path,
+                                                  "packages": [{"app_launch_count": 4}]})
 def cat():
-    c = ToolCatalog(); c.register(TOOL); return c
+    c = ToolCatalog(); c.register(TOOL); c.register(USAGE); return c
 
 class R:
     def __init__(self, c): self.content = c
@@ -37,23 +44,30 @@ class FakeLLM:
     def invoke(self, p):
         return R(self.s.pop(0) if self.s else
                  '{"thought":"still sure","action":"conclude","verdict":"detected",'
-                 '"category":"artifact_wiping","evidence_ids":["E0001"],"conclusion":"high confidence"}')
+                 '"claim":"device records were deliberately altered",'
+                 '"category":"trail_obfuscation","evidence_ids":["E0001"],"conclusion":"high confidence"}')
 
 READ = '{"thought":"read","action":"call_tool","tool_name":"read_sharedprefs","tool_args":{"artifact_path":"/p.xml"}}'
 READ2 = '{"thought":"new source","action":"call_tool","tool_name":"read_sharedprefs","tool_args":{"artifact_path":"/q.xml"}}'
-CLAIM = "a secure file-wiping operation was executed on this device"
+CLAIM = "device records were deliberately altered"
+WIPE_CLAIM = "a secure file-wiping operation was executed on this device"
+READ_USAGE = json.dumps({"thought": "read", "action": "call_tool", "tool_name": "read_usagestats",
+                         "tool_args": {"artifact_path": "/usage.xml"}})
+USE_CLAIM = "the app was launched"
 
-def ach(dispositions):
+def ach(dispositions, claim=CLAIM, quote=""):
     cats = ["normal", "another_app", "system", "acquisition"]
     return json.dumps({"thought": "check main claim", "action": "analyze", "alt_check": {
-        "claim": CLAIM, "assessments": [
-            {"category": c, "disposition": d, "rationale": "r", "evidence_ids": ["E0001"]}
+        "claim": claim, "assessments": [
+            {"category": c, "disposition": d, "rationale": "r", "evidence_ids": ["E0001"],
+             "quote": quote}
             for c, d in zip(cats, dispositions)]}})
 
-def conclude(verdict="detected", category="artifact_wiping", ids=("E0001",), prose="high confidence, nothing else possible"):
+def conclude(verdict="detected", category="trail_obfuscation", ids=("E0001",),
+             prose="high confidence, nothing else possible", claim=CLAIM):
     d = {"thought": "conclude", "action": "conclude", "conclusion": prose}
     if verdict is not None:
-        d.update(verdict=verdict, category=category, evidence_ids=list(ids))
+        d.update(verdict=verdict, category=category, evidence_ids=list(ids), claim=claim)
     return json.dumps(d)
 
 def run(script, steps=6):
@@ -87,7 +101,7 @@ res = run([READ,
 print("  status:", res.status, "| verdict:", res.verdict, "| confidence:", res.confidence)
 print("  reason:", res.reason)
 assert res.status == "concluded" and res.verdict == "detected"
-assert res.category == "artifact_wiping" and res.evidence_ids == ["E0001"]
+assert res.category == "trail_obfuscation" and res.evidence_ids == ["E0001"]
 assert res.confidence == "reduced"            # the model said HIGH; the gate says reduced
 assert "reduced" in res.reason.lower() and res.explanation == "HIGH confidence"
 print("  OK")
@@ -104,13 +118,39 @@ res = run([READ, ach(["ruled_out"] * 4), conclude(category="unclassified")], ste
 assert res.verdict == "detected" and res.category == "unclassified" and not refusals(res)
 print("  OK")
 
-print("TEST 5 — inconclusive / not_detected need no ACH; missing verdict -> inconclusive")
+print("TEST 5 — a negative verdict needs successful reader evidence")
 res = run([READ, conclude(verdict="inconclusive", ids=())])
 assert res.status == "concluded" and res.verdict == "inconclusive" and not refusals(res)
-res = run([READ, conclude(verdict="not_detected", ids=())])
-assert res.verdict == "not_detected"
+res = run([conclude(verdict="not_detected", ids=("E9999",))], steps=1)
+assert res.verdict == "inconclusive" and len(res.audit) == 0
+assert "E9999" in res.reason
+res = run([READ, conclude(verdict="not_detected", ids=())], steps=2)
+assert res.verdict == "inconclusive" and "no evidence IDs" in res.reason
+res = run([READ, conclude(verdict="not_detected", ids=("E0001", "E9999"))], steps=2)
+assert res.verdict == "inconclusive" and "E9999" in res.reason
+res = run([conclude(verdict="not_detected", ids=()), READ,
+           conclude(verdict="not_detected", ids=("E0001",))], steps=3)
+assert res.verdict == "not_detected" and res.evidence_ids == ["E0001"]
 res = run([READ, conclude(verdict=None, prose="definitely a wipe, high confidence")])
 assert res.verdict == "inconclusive" and res.confidence == "n/a"
+print("  OK")
+
+print("TEST 6 — a clearing app-use check cannot authorize a wiping claim")
+res = run([READ_USAGE, ach(["ruled_out"] * 4, claim=USE_CLAIM, quote='"app_launch_count": 4'),
+           conclude(category="artifact_wiping", claim=WIPE_CLAIM)], steps=3)
+assert any("HIGH" in event.text for event in res.memory.full_log() if event.kind == "ach")
+assert res.verdict == "inconclusive" and "differs from" in refusals(res)[-1]
+assert WIPE_CLAIM in refusals(res)[-1] and USE_CLAIM in refusals(res)[-1]
+res = run([READ, ach(["ruled_out"] * 4), conclude(claim=None)], steps=3)
+assert res.verdict == "inconclusive" and "no execution claim" in refusals(res)[-1]
+print("  OK")
+
+print("TEST 7 — a different claim cannot reset the prior confidence limit")
+res = run([READ, ach(["plausible"] * 4),
+           ach(["ruled_out"] * 4, claim=USE_CLAIM, quote="3-pass overwrite"),
+           ach(["ruled_out"] * 4, quote="3-pass overwrite"), conclude()], steps=5)
+assert any("CAPPED" in event.text for event in res.memory.full_log() if event.kind == "ach")
+assert res.verdict == "inconclusive" and "BLOCKED" in refusals(res)[-1]
 print("  OK")
 
 print("\nALL FIX-3 (BINDING ACH + STRUCTURED VERDICT) TESTS PASSED")

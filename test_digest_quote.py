@@ -112,6 +112,7 @@ script = [json.dumps({"thought": "judge", "action": "analyze", "alt_check": {
         a("system", [prefs_ev, pid_ev], "6 file name(s) appear in BOTH"),
         a("acquisition", [pid_ev], "Removing file: /storage/emulated/0/DCIM/photo 0.jpg")]}}),
     json.dumps({"thought": "done", "action": "conclude", "verdict": "detected",
+                "claim": "a secure file-wiping operation was executed on this device",
                 "category": "artifact_wiping", "evidence_ids": [prefs_ev, pid_ev, sid],
                 "conclusion": "wipe executed"})]
 class R:
@@ -125,6 +126,7 @@ log = [e.text for e in res.memory.full_log()]
 assert not any("without a verbatim quote" in t for t in log), [t for t in log if "verbatim" in t]
 assert any("quote matched a digest line computed from" in t for t in log)
 assert res.verdict == "detected" and res.confidence == "high", (res.verdict, res.confidence)
+assert res.ach_claim == "a secure file-wiping operation was executed on this device"
 print("  OK")
 
 print("\nALL PROVENANCE-QUOTE TESTS PASSED")

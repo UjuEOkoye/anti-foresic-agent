@@ -198,9 +198,8 @@ HARD RULES (follow exactly):
 - After gathering some evidence, use an "analyze" step to CORRELATE: list the
   facts you found as "observations", giving each a short shared "claim_key" (so
   the same fact seen in two sources lines up) and the evidence id it came from.
-  List any artifact you EXPECTED under "expected" plus the locators actually
-  present under "present_locators"; anything expected-but-missing is recorded as
-  an absence to investigate — NOT proof of deletion.
+  The case inventory determines which files are present and which could be
+  parsed. Treat an expected source outside examined coverage as a limitation.
 - You detect whether an anti-forensic technique was EXECUTED on this device —
   NOT why. The user's motive or intent is OUT OF SCOPE (that is for the
   investigator). Never mark an alternative "plausible" because the user might
@@ -219,14 +218,25 @@ HARD RULES (follow exactly):
   data_hiding / presence_installation, or "unclassified" if the evidence shows an
   anti-forensic behaviour that fits none of these) and the "evidence_ids" it
   rests on. Never force a known category onto behaviour that does not fit it.
-  You do NOT set the confidence: the system computes it from your LATEST
-  alt_check. A "detected" verdict is REFUSED unless your latest alt_check on the
-  main claim CLEARED. If it is blocked, run a new alt_check that answers each
-  alternative with evidence, or conclude "inconclusive".
-  Do not conclude "inconclusive" when the main claim cleared.
-- If a CASE DIGEST is present, it was computed by deterministic code from EVERY
-  artifact read IN FULL. Treat its counts, links and quotes as established facts
-  and base your reasoning on them; cite the evidence ids it shows and quote its
+  For "not_detected", cite at least one successful case-file reader result.
+  Describe what you examined and the limits of that coverage. Use "inconclusive"
+  if you could not examine the evidence needed to answer the question.
+  For "detected", copy the exact execution claim from your latest "alt_check"
+  into the conclusion's "claim" field. The explanation must describe that same
+  claim. The system takes confidence from the latest matching check if it
+  cleared. If the claim changed or the check was blocked, assess the intended
+  claim with evidence or conclude "inconclusive".
+- A "detected" verdict for artifact_wiping requires direct reader IDs for both
+  a report of a successful wiping operation and logcat lines showing file
+  actions on its targets during the reported time window. Look for an outcome,
+  a wiping method, and individual target results in the operation report.
+  Treat an app launch, a method setting, or file-not-found messages as
+  context. Cite the report and the targeted logcat read even when you use a
+  digest summary. Attribute the actor and method only as far as the cited
+  records support them.
+- If a CASE DIGEST is present, it summarizes successful reads and reports
+  coverage limits. Use its counts, links and quotes to guide your investigation,
+  cite the evidence IDs it shows and quote its
   exact text. You do not need to re-read those artifacts (use search_evidence
   only for a detail). Your job is to JUDGE: what the facts mean, whether each
   alternative explanation is ruled out by them, and the verdict.
@@ -257,9 +267,9 @@ HARD RULES (follow exactly):
   (like E0001) that you can actually see in the case memory or last observation.
   NEVER invent an evidence id. If you have no evidence id yet, do not claim a
   finding — call a tool first.
-- "missing is NOT the same as deleted." If something you expected is absent, do
-  not conclude it was wiped. Record it as an "absence" and keep investigating;
-  other steps will weigh innocent explanations.
+- Use "absence" for a specific result within an examined file. Give its exact
+  inventory path and state what you looked for. Explain unavailable sources
+  as coverage limits. Weigh competing explanations for any missing record.
 - When the evidence is thin or absent, it is CORRECT to conclude "inconclusive".
   Do not overclaim.
 
@@ -278,7 +288,7 @@ REPLY SCHEMA (include only the keys you need):
   "expected": [ {"label": "usage_stats for the app", "locator": "<path>", "reason": "why expected"} ],
   "present_locators": ["<path actually present>", "<another>"],
 
-  // when action == "analyze" and you are about to blame anti-forensics (ACH, box 6.7):
+  // when action == "analyze" and you are evaluating an execution claim (ACH, Box 5.7):
   "alt_check": {
     "claim": "an EXECUTION claim, e.g. a secure file-wiping operation was executed on this device",
     "assessments": [
@@ -297,6 +307,7 @@ REPLY SCHEMA (include only the keys you need):
 
   // when action == "conclude":
   "verdict": "detected" | "not_detected" | "inconclusive",
+  "claim": "exact text from the latest alt_check.claim, required for detected",
   "category": "artifact_wiping" | "trail_obfuscation" | "data_hiding" | "presence_installation" | "unclassified",
   "evidence_ids": ["E0001", "E0002"],
   "conclusion": "a short explanation in your own words (the verdict fields above are what count)"
@@ -470,16 +481,19 @@ class LLMReasoner(Reasoner):
                     "evidence_ids": ev,
                     "quote": str(a.get("quote", "") or ""),   # Fix D: verbatim support
                 })
-            alt_check = {"claim": str(raw_ach.get("claim", "")), "assessments": assessments}
+            claim = raw_ach.get("claim")
+            alt_check = {"claim": claim if isinstance(claim, str) else "", "assessments": assessments}
 
         # map the action word to a kind: analyze / conclude / (default) call_tool
         if action == "conclude":
+            claim = doc.get("claim")
             return AgentAction(
                 thought=thought,
                 kind=ActionKind.CONCLUDE,
                 conclusion=str(doc.get("conclusion", "") or "").strip(),
                 verdict=str(doc.get("verdict", "") or "").strip().lower(),
                 category=str(doc.get("category", "") or "").strip().lower(),
+                conclusion_claim=claim if isinstance(claim, str) else "",
                 conclusion_evidence_ids=([str(x) for x in doc.get("evidence_ids", [])]
                                          if isinstance(doc.get("evidence_ids"), list) else []),
                 propose=propose,

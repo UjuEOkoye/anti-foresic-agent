@@ -21,7 +21,8 @@ def make_capture(root: str) -> None:
     (r / "shared_prefs" / "prefs.xml").write_text("<map></map>", encoding="utf-8")
     (r / "usage_stats" / "0" / "daily").mkdir(parents=True)
     (r / "usage_stats" / "0" / "daily" / "1778720368768").write_text("<usagestats/>", encoding="utf-8")
-    (r / "logcat_full_dump.txt").write_text("line1\nline2\n", encoding="utf-8")
+    (r / "logcat_full_dump.txt").write_text(
+        "05-13 10:28:16.904  2022  2086 I ActivityManager: Started\n", encoding="utf-8")
 
 
 print("PART 1 — scan_capture classifies artifacts by type")
@@ -43,7 +44,7 @@ with tempfile.TemporaryDirectory() as d:
     kb = build_knowledge_base()
     reasoner = m.build_reasoner("test", catalog)
     loop = BoundedInvestigationLoop(reasoner, catalog, memory=CaseMemory(),
-                                    dual=DualOutput(), knowledge_base=kb)
+                                    dual=DualOutput(), knowledge_base=kb, inventory=inv)
     res = loop.run(initial_observation="Available artifacts:\n" + m.format_inventory(inv))
     print("  status:", res.status, "| reason:", res.reason[:50], "...")
     assert res.status == "concluded"

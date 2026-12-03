@@ -42,7 +42,7 @@ def main() -> None:
     inventory = m.scan_capture(folder)
     print(f"Found {len(inventory)} artifact file(s) in {folder}\n")
 
-    for item in inventory:
+    for item in inventory.primary():
         kind, path = item["type"], item["path"]
         tool = catalog.get(TYPE_TO_TOOL[kind])
         print("=" * 72)

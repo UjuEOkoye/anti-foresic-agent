@@ -43,7 +43,7 @@ print("TEST 2 — prompt carries execution-not-intent + main-claim rule + the qu
 prompt = LLMReasoner(cat, llm=object())._system_prompt()
 assert "NOT why" in prompt and "OUT OF SCOPE" in prompt
 assert "MAIN claim" in prompt
-assert "Do not conclude \"inconclusive\" when the main claim" in prompt
+assert 'copy the exact execution claim from your latest "alt_check"' in prompt
 for q in ALT_CATEGORY_QUESTIONS.values():
     assert q in prompt, q[:40]
 print("  OK")

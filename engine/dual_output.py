@@ -31,6 +31,11 @@ class AuditStore:
     """
     _records: dict[str, dict] = field(default_factory=dict)
     _counter: int = 0
+    failed_operations: list[dict] = field(default_factory=list)
+
+    def record_failure(self, tool_name: str, args: dict, result: dict) -> None:
+        """Keep the result of a failed or rejected operation outside evidence IDs."""
+        self.failed_operations.append({"tool": tool_name, "args": dict(args), "result": result})
 
     def store(self, tool_name: str, raw_result: Any) -> dict:
         """

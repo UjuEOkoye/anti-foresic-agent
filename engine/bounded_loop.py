@@ -31,9 +31,11 @@ from enum import Enum
 from typing import Any
 
 from engine.case_memory import CaseMemory, CaseMemoryError
+from engine.case_inventory import CaseInventory, READERS
 from engine.tool_catalog import ToolCatalog
 from engine.validation_gate import validate_call
 from engine.dual_output import DualOutput
+from engine.execution_evidence import WipingMatch, find_wiping_support
 from engine.self_verification import run_self_verification   # BOX 6.8
 from engine.correlation import run_correlation, Observation, ExpectedArtifact   # BOX 6.6
 from engine.ach import run_ach_stage, AltAssessment, AltCategory, Disposition   # BOX 6.7
@@ -80,6 +82,7 @@ class AgentAction:
     verdict: str = ""                              # "detected" | "not_detected" | "inconclusive"
     category: str = ""                             # e.g. "artifact_wiping" (required for "detected")
     conclusion_evidence_ids: list[str] = field(default_factory=list)  # evidence the verdict rests on
+    conclusion_claim: str = ""                     # the exact claim assessed by ACH
 
 
 @dataclass
@@ -97,6 +100,7 @@ class InvestigationResult:
     evidence_ids: list = field(default_factory=list)
     ach_claim: str = ""                  # the claim whose ACH result set the confidence
     explanation: str = ""                # the model's own words (never sets the verdict)
+    wiping_support: list[WipingMatch] = field(default_factory=list)
 
 
 @dataclass
@@ -168,7 +172,7 @@ class BoundedInvestigationLoop:
     def __init__(self, reasoner: Reasoner, catalog: ToolCatalog,
                  max_steps: int = 12, memory: CaseMemory | None = None,
                  dual: DualOutput | None = None, knowledge_base: Any = None,
-                 progress: bool = False) -> None:
+                 progress: bool = False, inventory: CaseInventory | None = None) -> None:
         self.reasoner = reasoner
         self.catalog = catalog
         self.max_steps = max_steps
@@ -176,8 +180,9 @@ class BoundedInvestigationLoop:
         self.dual = dual or DualOutput()
         self.kb = knowledge_base          # box 6.2 textbook (optional; None = no KB)
         self.progress = progress          # print one live line per step (so a slow run is visibly alive)
-        self._last_ach: Any = None        # effective ACH (6.7) gate state -> sets the verdict's confidence
-        self._ach_evidence_seen: int = -1 # distinct evidence count when that check ran (Fix A)
+        self.inventory = inventory
+        self._last_ach: GateState | None = None
+        self._ach_by_claim: dict[str, tuple[GateState, int]] = {}
         # PINNED CONTEXT (fixes "agent amnesia"): before this, the agent only saw the
         # LAST observation, so the artifact list vanished after step 1 and each tool
         # result vanished after the next step. Now both stay visible every step.
@@ -301,13 +306,48 @@ class BoundedInvestigationLoop:
         except KeyError:
             return False
 
+    def _negative_verdict_problem(self, evidence_ids: list[str]) -> str:
+        """Require valid citations and at least one direct, successful case read."""
+        if not evidence_ids:
+            return "no evidence IDs were given"
+        unknown = [eid for eid in evidence_ids if not self._evidence_exists(eid)]
+        if unknown:
+            return f"evidence IDs absent from the audit store: {', '.join(unknown)}"
+
+        for eid in evidence_ids:
+            record = self.dual.audit.get(eid)
+            raw = record["raw"]
+            if record["tool"] not in READERS.values() or not isinstance(raw, dict):
+                continue
+            path = raw.get("artifact_path")
+            if raw.get("status") != "ok" or not isinstance(path, str) or not path:
+                continue
+            if self.inventory is None:
+                return ""
+            entry = self.inventory.lookup(path)
+            if entry and entry["status"] == "parsed" and READERS.get(entry["type"]) == record["tool"]:
+                return ""
+        return "no cited reader result documents a successfully examined case file"
+
     def _inventory_paths(self) -> list[str]:
         """Artifact paths listed in the briefing (lines that start with '/')."""
         return [ln.strip() for ln in self._briefing.splitlines() if ln.strip().startswith("/")]
 
+    def _absence_limitation(self, location: str) -> str:
+        """An eligible absence must refer to an examined capture file."""
+        if self.inventory is None:
+            unread = self._unread_match(location)
+            return f"read the inventoried file first: {unread}" if unread else ""
+        entry = self.inventory.lookup(location)
+        if entry is None:
+            return "path is outside the case inventory; coverage is unknown."
+        if entry["status"] != "parsed":
+            return f"the inventory marks the file {entry['status']}; no contents were verified."
+        return ""
+
     def _pinned_block(self) -> str:
         """Briefing + every piece of evidence gathered so far + what is still unread."""
-        if not self._briefing and not self._evidence_views:
+        if self.inventory is None and not self._briefing and not self._evidence_views:
             return ""
         parts: list[str] = []
         if self._briefing:
@@ -318,8 +358,13 @@ class BoundedInvestigationLoop:
                 parts.append(header + "\n" + view)
         else:
             parts.append("(none yet)")
-        unread = [p for p in self._inventory_paths() if p not in self._read_paths]
-        if self._briefing:
+        if self.inventory is not None:
+            parts.append(f"=== CAPTURE FILE COVERAGE: {self.inventory.coverage_summary()} ===")
+            for entry in self.inventory.primary():
+                if entry["status"] != "parsed":
+                    parts.append(f"- {entry['status']}: {entry['path']}")
+        elif self._briefing:
+            unread = [p for p in self._inventory_paths() if p not in self._read_paths]
             parts.append("=== ARTIFACTS NOT YET READ (%d) ===" % len(unread))
             parts.append("\n".join(unread) if unread else
                          "(all listed artifacts have been read — analyze and conclude)")
@@ -334,6 +379,9 @@ class BoundedInvestigationLoop:
             + "\n\nAvailable tools:\n" + self.catalog.describe_for_prompt()
             + "\n\nLast observation:\n" + str(last_observation)
         )
+        if self._last_ach is not None:
+            context += (f"\n\nLatest ACH claim: {self._last_ach.claim!r}\n"
+                        f"Effective status: {self._last_ach.verdict()}")
         # BOX 6.2 KNOWLEDGE BASE: consult the general textbook. Build a query from
         # the agent's current open hypotheses + the last observation, retrieve the
         # few most relevant cards, and append them — clearly labelled as general
@@ -351,23 +399,20 @@ class BoundedInvestigationLoop:
         # the agent does not have to invent paths. Default keeps old behaviour.
         last_observation: Any = initial_observation or "Investigation started. No evidence gathered yet."
         self._briefing = initial_observation or ""     # pin it for EVERY step
-        # BOX 5 (2026-11-19): if a case digest was built (every artifact read IN FULL
-        # by deterministic code, cross-artifact links computed), pin it in the
-        # briefing, and record those reads so the agent starts from complete facts.
+        # Pin the Box 4B digest and its successful reader results.
         if digest is not None:
             self._briefing = (self._briefing + "\n\n" + digest.text).strip()
             self._read_paths |= set(digest.read_paths)
             self._index_digest(digest.text)
             for eid, header in digest.evidence:
                 self._evidence_views.append((f"[{eid}] {header}",
-                    "(read IN FULL by the box-5 pre-pass; facts are in the CASE DIGEST; "
-                    "use search_evidence for any detail)"))
-            self.memory.log("note", f"BOX 5 digest: {len(digest.read_paths)} artifacts read in full, "
+                    "(preserved Box 4B result; use search_evidence to inspect it)"))
+            self.memory.log("note", f"Box 4B digest: {len(digest.read_paths)} files parsed, "
                                     f"{len(digest.evidence)} evidence records")
-            last_observation = ("The CASE DIGEST above was computed from every artifact read in "
-                                "full. Reason over it: form your hypothesis, check the alternatives "
-                                "with evidence from it, and conclude.")
+            last_observation = ("The CASE DIGEST above summarizes successful reads and coverage "
+                                "limits. Use the evidence to assess competing explanations.")
 
+        last_verdict_refusal = ""
         while self.memory.step < self.max_steps:
             step = self.memory.advance_step()
 
@@ -404,11 +449,10 @@ class BoundedInvestigationLoop:
                 # FIX E (2026-11-17): live run #5 recorded "usage_stats ... not found" at a
                 # Phase-B path whose file was in the inventory and simply never READ.
                 # Absence must come from looking, not from not looking (W1).
-                unread = self._unread_match(action.absence.get("location", ""))
-                if unread:
+                limitation = self._absence_limitation(action.absence.get("location", ""))
+                if limitation:
                     msg = (f"ABSENCE REFUSED (W1): '{action.absence.get('looked_for', '')}' at "
-                           f"{action.absence.get('location', '')} — that artifact is in the "
-                           f"inventory and has not been read yet: {unread}. Read it first.")
+                           f"{action.absence.get('location', '')}: {limitation}")
                     self.memory.log("note", msg)
                     gate_notes.append(msg)
                 else:
@@ -437,18 +481,20 @@ class BoundedInvestigationLoop:
                                            value=val))
                 exp = []
                 for e in (action.expected or []):
-                    unread = self._unread_match(str(e.get("locator", "")))
-                    if unread:            # FIX E: present in the inventory, just not read yet
-                        self.memory.log("note", f"EXPECTED-ARTIFACT CHECK SKIPPED (W1): "
-                                                f"{e.get('label', '')} — {unread} is in the "
-                                                f"inventory and not read yet")
-                        gate_notes.append(f"'{e.get('label', '')}' is in the inventory but unread: "
-                                          f"read {unread} before calling it missing.")
+                    locator = str(e.get("locator", ""))
+                    limitation = self._absence_limitation(locator)
+                    if limitation:
+                        msg = f"EXPECTED-ARTIFACT CHECK SKIPPED (W1): {e.get('label', '')}: {limitation}"
+                        self.memory.log("note", msg)
+                        gate_notes.append(msg)
                         continue
+                    if self.inventory is not None:
+                        locator = self.inventory.lookup(locator)["path"]
                     exp.append(ExpectedArtifact(label=str(e.get("label", "")),
-                                                locator=str(e.get("locator", "")),
+                                                locator=locator,
                                                 reason=str(e.get("reason", ""))))
-                present = set(action.present_locators or [])
+                present = ({entry["path"] for entry in self.inventory} if self.inventory is not None
+                           else set(action.present_locators or []))
                 cresult = run_correlation(self.memory, obs, exp, present)
                 analysis_note = (" ".join(gate_notes) + " " if gate_notes else "") + (
                     f"Correlation (6.6): {len(cresult.corroborations)} corroboration(s), "
@@ -458,7 +504,15 @@ class BoundedInvestigationLoop:
             # ACH (BOX 6.7 / W6): if the agent handed us a claim + its verdicts on
             # the four innocent explanations, run the devil's-advocate gate. It LOGS
             # a confidence (high / reduced / blocked) that flows to the report.
-            if action.alt_check and action.alt_check.get("assessments"):
+            proposed_check = action.alt_check or {}
+            checked_claim = proposed_check.get("claim", "")
+            checked_claim = checked_claim.strip() if isinstance(checked_claim, str) else ""
+            proposed_assessments = proposed_check.get("assessments", [])
+            if proposed_assessments and not checked_claim:
+                msg = "ACH check requires a nonempty claim identifying the behavior being assessed."
+                self.memory.log("note", msg)
+                analysis_note = (analysis_note + " " + msg).strip()
+            if proposed_assessments and checked_claim:
                 _CAT = {
                     "normal": AltCategory.NORMAL, "normal_behavior": AltCategory.NORMAL,
                     "another_app": AltCategory.ANOTHER_APP, "another_application": AltCategory.ANOTHER_APP,
@@ -471,7 +525,7 @@ class BoundedInvestigationLoop:
                     "cannot_exclude": Disposition.CANNOT_EXCLUDE, "cannot_tell": Disposition.CANNOT_EXCLUDE,
                 }
                 assessments = []
-                for a in action.alt_check.get("assessments", []):
+                for a in proposed_assessments:
                     cat = _CAT.get(str(a.get("category", "")).strip().lower())
                     disp = _DISP.get(str(a.get("disposition", "")).strip().lower())
                     if cat is None or disp is None:
@@ -499,14 +553,14 @@ class BoundedInvestigationLoop:
                                                   + (f' | quote: "{quote}"' if quote else ""))
                     assessments.append(AltAssessment(category=cat, disposition=disp,
                                                      rationale=rationale, evidence_ids=ev))
-                ach = run_ach_stage(self.memory, str(action.alt_check.get("claim", "")), assessments)
+                ach = run_ach_stage(self.memory, checked_claim, assessments)
                 gate = GateState(ach.claim, ach.clears, ach.confidence, ach.verdict())
                 # FIX A, rule 2: a re-check may LOWER confidence at any time, but may only
                 # RAISE it if new evidence was gathered since the previous check. Run #4
                 # went BLOCKED -> HIGH in one step with no tool call: only the opinion changed.
                 seen_now = self._distinct_evidence()
-                prev = self._last_ach
-                if (prev is not None and seen_now == self._ach_evidence_seen
+                prev, previously_seen = self._ach_by_claim.get(checked_claim, (None, -1))
+                if (prev is not None and seen_now == previously_seen
                         and _CONFIDENCE_RANK[gate.confidence] > _CONFIDENCE_RANK[prev.confidence]):
                     self.memory.log("ach", f"ACH CAPPED: confidence cannot rise from "
                                            f"{prev.confidence.upper()} to {gate.confidence.upper()} "
@@ -514,9 +568,9 @@ class BoundedInvestigationLoop:
                                            f"{prev.confidence.upper()}")
                     gate = GateState(ach.claim, prev.clears, prev.confidence,
                                      f"{prev.summary} [re-check without new evidence: capped]")
-                self._last_ach = gate     # the BINDING gate for a "detected" verdict (Fix 3)
-                self._ach_evidence_seen = seen_now
-                note = f"ACH (6.7): {gate.confidence.upper()} — {gate.verdict()}"
+                self._ach_by_claim[checked_claim] = (gate, seen_now)
+                self._last_ach = gate
+                note = f"ACH for {gate.claim!r}: {gate.confidence.upper()} — {gate.verdict()}"
                 if gate.clears and gate.confidence == "reduced":
                     # FINAL FIX: finish-line run 1 read "cannot_exclude" as blocking and
                     # concluded "inconclusive" after a CLEARING check.
@@ -550,12 +604,20 @@ class BoundedInvestigationLoop:
                 category = DETECTION_CATEGORIES.get((action.category or "").strip().lower(), "")
                 ev_ids = [str(e) for e in (action.conclusion_evidence_ids or [])]
                 confidence, ach_claim = "n/a", ""
+                wiping_support: list[WipingMatch] = []
 
                 if verdict == "detected":
                     problems: list[str] = []
                     ach = self._last_ach
+                    claim = action.conclusion_claim
+                    claim = claim.strip() if isinstance(claim, str) else ""
+                    if not claim:
+                        problems.append("no execution claim was given for the verdict")
                     if ach is None:
                         problems.append("no alt_check has been run on the main claim")
+                    elif claim and claim != ach.claim:
+                        problems.append(f"execution claim {claim!r} differs from the latest "
+                                        f"checked claim {ach.claim!r}")
                     elif not ach.clears:
                         problems.append(f"the latest alt_check ('{ach.claim}') is {ach.verdict()}")
                     if not category:
@@ -567,17 +629,36 @@ class BoundedInvestigationLoop:
                     unknown = [e for e in ev_ids if not self._evidence_exists(e)]
                     if unknown:
                         problems.append(f"evidence ids not in the audit store: {unknown}")
+                    if category == "artifact_wiping" and not problems:
+                        wiping_support = find_wiping_support(self.dual.audit, ev_ids)
+                        if not wiping_support:
+                            problems.append(
+                                "the cited records contain no successful wiping report with a "
+                                "matching file action in logcat during the reported operation window"
+                            )
                     if problems:
                         msg = "; ".join(problems)
-                        self.memory.log("note", f"CONCLUSION REFUSED by ACH gate (6.7): {msg}")
+                        last_verdict_refusal = f"detected refused: {msg}"
+                        self.memory.log("note", f"CONCLUSION REFUSED by positive verdict gate: {msg}")
                         last_observation = (
-                            "CONCLUSION REFUSED (box 6.7 gate). A 'detected' verdict needs a "
-                            "CLEARING alt_check on the main claim, a valid category and real "
-                            f"evidence ids. Problem(s): {msg}. Either run a new alt_check on the "
-                            "main claim that addresses each alternative with evidence, or "
-                            "conclude with verdict 'inconclusive'.")
+                            "CONCLUSION REFUSED. A 'detected' verdict needs the same "
+                            "execution claim as the latest CLEARING alt_check, a valid category "
+                            f"and supporting evidence. Problem(s): {msg}. Assess the intended "
+                            "claim with evidence, retrieve missing sources, or conclude 'inconclusive'.")
                         continue
                     confidence, ach_claim = ach.confidence, ach.claim
+
+                if verdict == "not_detected":
+                    problem = self._negative_verdict_problem(ev_ids)
+                    if problem:
+                        last_verdict_refusal = f"not_detected refused: {problem}"
+                        self.memory.log("note", f"CONCLUSION REFUSED: {last_verdict_refusal}")
+                        last_observation = (
+                            f"CONCLUSION REFUSED: {last_verdict_refusal}. "
+                            "Cite a successful case-file read and explain the examined scope, "
+                            "or conclude 'inconclusive' and explain the coverage limit."
+                        )
+                        continue
 
                 # (b) BOX 6.8 self-verification GATE
                 # 6.8: check every finding cites real evidence + resolve hypotheses.
@@ -603,16 +684,23 @@ class BoundedInvestigationLoop:
                 # is kept separately as its explanation.
                 if verdict == "detected":
                     reason = (f"VERDICT: DETECTED — {category} | confidence: {confidence.upper()} "
-                              f"(set by ACH 6.7 on: '{ach_claim}') | evidence: {', '.join(ev_ids)}")
+                              f"(set by ACH 5.7 on: '{ach_claim}') | evidence: {', '.join(ev_ids)}")
                 else:
                     reason = f"VERDICT: {verdict.upper()}" + (
                         f" | evidence: {', '.join(ev_ids)}" if ev_ids else "")
                 self.memory.log("note", f"CONCLUDE: {reason}")
+                for match in wiping_support:
+                    self.memory.log(
+                        "verification",
+                        f"Wiping support: {match.report_id} and {match.log_id} "
+                        f"matched {len(match.paths)} file path(s) within the recorded time windows.",
+                    )
                 self.memory.log("note", f"EXPLANATION (model): {action.conclusion}")
                 return InvestigationResult("concluded", reason, self.memory, self.dual.audit, step,
                                            verdict=verdict, category=category if verdict == "detected" else "",
                                            confidence=confidence, evidence_ids=ev_ids,
-                                           ach_claim=ach_claim, explanation=action.conclusion)
+                                           ach_claim=ach_claim, explanation=action.conclusion,
+                                           wiping_support=wiping_support)
 
             # ACT: CALL_TOOL  (6.4 gate -> 6.5 execute + dual output)
             if action.kind == ActionKind.CALL_TOOL:
@@ -620,11 +708,31 @@ class BoundedInvestigationLoop:
                 if not check.valid:
                     # 6.4: invalid -> structured error -> re-plan; tool NEVER runs
                     self.memory.log("tool_call", f"REJECTED {action.tool_name}: {check.errors}")
+                    self.dual.audit.record_failure(action.tool_name, action.tool_args,
+                                                   check.as_observation())
                     last_observation = f"TOOL CALL REJECTED: {check.as_observation()}"
                     continue
 
+                path = action.tool_args.get("artifact_path")
+                if path is not None and self.inventory is not None:
+                    reason = self.inventory.authorize(action.tool_name, path)
+                    if reason:
+                        self.dual.audit.record_failure(action.tool_name, action.tool_args,
+                                                       {"status": "rejected", "note": reason})
+                        self.memory.log("tool_call", f"REJECTED {action.tool_name} on {path}: {reason}")
+                        last_observation = f"TOOL CALL REJECTED: {reason}"
+                        continue
+
                 tool = self.catalog.get(action.tool_name)          # safe: gate passed
                 raw = tool.handler(**action.tool_args)             # 6.5 run the tool
+                status = raw.get("status", "ok")
+                if path is not None and self.inventory is not None:
+                    self.inventory.record_read(path, status)
+                if status != "ok":
+                    self.dual.audit.record_failure(action.tool_name, action.tool_args, raw)
+                    self.memory.log("tool_call", f"FAILED {action.tool_name} on {path}: {status}")
+                    last_observation = f"TOOL OPERATION FAILED ({status}). No evidence ID was assigned."
+                    continue
                 # v1: IGNORE the agent's guessed keep_fields. The agent is not told each
                 # tool's OUTPUT field names, so its guesses match nothing and the view
                 # comes back empty ("the file is empty"). Pass None -> the full view
@@ -637,9 +745,8 @@ class BoundedInvestigationLoop:
                 view = json.dumps(bundle["projected"], default=str)
                 if len(view) > self.MAX_VIEW_CHARS:
                     view = view[:self.MAX_VIEW_CHARS] + " ...[view truncated; full raw in audit store]"
-                path = str(action.tool_args.get("artifact_path", ""))
-                self._evidence_views.append((f"[{ev_id}] {action.tool_name} on {path}", view))
-                if path:
+                self._evidence_views.append((f"[{ev_id}] {action.tool_name} on {path or ''}", view))
+                if path and self.inventory is None:
                     self._read_paths.add(path)
                 last_observation = f"[{ev_id}] " + view
                 continue
@@ -647,6 +754,8 @@ class BoundedInvestigationLoop:
         # budget exhausted -> honest inconclusive (never guess)
         self.memory.log("note",
                         f"Step budget ({self.max_steps}) exhausted — result INCONCLUSIVE.")
-        return InvestigationResult("inconclusive",
-                                   f"step budget of {self.max_steps} exhausted",
+        reason = f"step budget of {self.max_steps} exhausted"
+        if last_verdict_refusal:
+            reason += f". Last refused verdict: {last_verdict_refusal}"
+        return InvestigationResult("inconclusive", reason,
                                    self.memory, self.dual.audit, self.memory.step)
