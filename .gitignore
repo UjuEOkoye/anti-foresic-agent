@@ -9,3 +9,7 @@ audit_store/*
 !audit_store/.gitkeep
 data/*
 !data/.gitkeep
+
+# Private project notes (kept locally, not in the repo)
+BUILD_TRACKER.md
+PROJECT_LOG.md
