@@ -1,0 +1,968 @@
+﻿ANTI-FORENSIC DETECTION PIPELINE
+Plain-English Experiment Walkthrough and Agent Reference
+
+A practical guide to what happens at every stage, why it happens, and what the AI agent
+is expected to do. Keep this open while implementing, running, and evaluating the pipeline.
+
+================================================================================================================
+THE ONE-SENTENCE SUMMARY
+================================================================================================================
+
+A human authorizes an examination of a mobile device. The system preserves the available
+forensic evidence, collects and organizes artifacts from across the device, and prepares
+both a quick triage view and a comprehensive evidence representation. A bounded AI agent
+then investigates the evidence, tests possible explanations, uses controlled forensic
+tools to retrieve additional evidence, identifies and classifies supported anti-forensic
+behavior, reconstructs what happened, and explains every finding with traceable evidence.
+A human investigator reviews the result before the final forensic report is completed.
+
+The system is not supposed to start with a suspect application name. The application
+responsible for an event, if one can be identified, is something the investigation must
+establish from evidence.
+
+================================================================================================================
+THE TWO CENTRAL IDEAS TO KEEP IN MIND
+================================================================================================================
+
+1. DISCOVER BEHAVIOR; DO NOT DEPEND ON A PREDEFINED SUSPECT-APP LIST.
+
+The investigation begins with a device and an authorized scope, not with a list of
+applications that the agent is expected to accuse.
+
+The agent should look for behavior and evidence relationships. It should investigate
+which application or process may be responsible only when the evidence supports that
+attribution.
+
+A known signature may help explain an artifact, but it must not be the only way the
+system detects suspicious behavior. An unfamiliar application or behavior should still
+be investigated when the evidence gives the agent a reason to do so.
+
+The identity of the responsible application is an investigative result, not an input
+that gives away the answer.
+
+2. LOOK FOR RELATIONSHIPS AND INCONSISTENCIES ACROSS EVIDENCE.
+
+A single artifact may tell only part of the story. The agent must compare evidence from
+different sources and ask whether the records agree.
+
+For example, imagine that one application record suggests that a file remained present,
+but filesystem metadata, a database record, and a sequence of system events indicate
+that the file was removed. The agent should not immediately decide that the application
+wiped the file. It should examine the timestamps, the meaning of each artifact, the
+collection process, and whether normal system behavior could explain the difference.
+
+The important question is:
+"Do the independent artifacts support the same explanation, or do they reveal a
+contradiction that needs to be investigated?"
+
+A contradiction can be an important clue, but it is not proof by itself. The agent must
+test alternative explanations before reaching a conclusion.
+
+These two ideas are supported by the rest of the pipeline. The pipeline preserves
+evidence broadly, lets the agent investigate selectively, and requires claims to be
+checked against actual artifacts.
+
+================================================================================================================
+WHO DOES WHAT?
+================================================================================================================
+
+[H] HUMAN
+The human defines the authorized case scope and makes the final review decision.
+
+[S] SCRIPT / DETERMINISTIC SYSTEM
+Scripts and deterministic processing acquire, preserve, collect, normalize, triage,
+and distill evidence in a repeatable way.
+
+[A] AI AGENT
+The agent investigates the prepared evidence, forms and tests hypotheses, makes
+controlled tool requests, correlates evidence, classifies supported behavior, and
+prepares an explanation and report content.
+
+The labels describe the intended responsibility in this pipeline. They do not mean
+that every component has already been implemented.
+
+================================================================================================================
+STAGE-BY-STAGE WALKTHROUGH
+================================================================================================================
+
+MOBILE DEVICE
+The starting point is the mobile device that is within the authorized scope of the
+investigation.
+
+Think of this as the source of the evidence. The system has not yet decided that an
+anti-forensic application was used, or that any particular behavior occurred.
+
+The device may be examined under a rooted or non-rooted acquisition condition, depending
+on the experiment and the access available.
+
+1. SCOPE-SETTING  [H]
+A human investigator defines the job.
+
+For example:
+"Examine this device for possible anti-forensic activity."
+
+The human establishes which device and case are in scope and any relevant constraints.
+
+What matters:
+- The human does NOT need to name a suspicious application.
+- The human does NOT need to tell the agent which anti-forensic behavior to find.
+- The agent must not expand the investigation beyond the authorized scope.
+- The case identifier and known device details should be recorded.
+
+Why this stage is human-controlled:
+The scope of an investigation must be authorized. The AI should not independently decide
+which device or person to investigate.
+
+Output:
+A defined case scope and the case information needed for the next stage.
+
+2. ACQUISITION + PRESERVATION  [S]
+Make and preserve the available forensic copy or copies of the device data.
+
+This stage is about protecting the source evidence before analysis begins.
+
+Expected activities:
+- Use the applicable acquisition procedure.
+- Support rooted and non-rooted capture modes where available.
+- Calculate hashes for acquired evidence.
+- Verify the acquired copies to the extent supported by the procedure.
+- Record acquisition details and limitations.
+- Keep the preserved evidence separate from working data.
+
+CleanerScope is an existing starting point for the Android acquisition and capture
+workflow. Its scripts can support repeatable capture activities, but the actual
+acquisition result and its limitations must still be recorded for each experiment.
+
+From this point onward, analysis should use preserved copies or derived working data,
+not modify the original device evidence.
+
+Why scripted:
+Acquisition and preservation should be repeatable. The same procedure should not depend
+on an AI agent improvising commands.
+
+Output:
+Preserved forensic data, hashes, acquisition records, and known limitations.
+
+3. BROAD ARTIFACT COLLECTION + NORMALIZATION  [S]
+Collect the available evidence from the preserved data and organize it into consistent
+formats.
+
+The aim is to build a broad, device-wide evidence collection before deciding which
+application is responsible.
+
+Possible sources include:
+- usage statistics;
+- logcat and system logs;
+- SharedPreferences;
+- SQLite databases;
+- WAL and journal files;
+- MediaStore;
+- EXIF and other media metadata;
+- dumpsys output;
+- filesystem metadata;
+- application and package information;
+- other available mobile artifacts.
+
+The exact sources depend on the device, Android version, acquisition mode, and available
+collection tools. Do not assume every artifact source exists on every device.
+
+Normalization means:
+- putting timestamps into a consistent representation while retaining original values
+  and relevant timezone information;
+- organizing records into consistent fields and structures;
+- parsing raw formats into records that can be examined;
+- retaining the source path, record identifier, and provenance where available.
+
+Important:
+The evidence is still device-wide. Do not prematurely blame or attribute artifacts to
+one application.
+
+Why scripted:
+The system should collect broadly and consistently. If the agent only collected evidence
+that supported its first theory, it could miss evidence that disproves that theory.
+
+Output:
+A broad, normalized collection of available artifacts, with source information and
+collection limitations.
+
+In the current implementation, Box 3 inventories the files supplied in one
+capture. Box 4B attempts every supported and included file and records which
+ones parsed successfully. Unsupported files and exclusions remain listed for
+the examiner. A file can be present in the capture and still be unreadable.
+
+4. EVIDENCE PROCESSING: TRIAGE + DISTILLATION  [S]
+This stage contains two separate functions. Both receive the broad artifact collection
+from Box 3. They may run in parallel.
+
+The important distinction is that triage helps prioritize attention, while distillation
+processes the complete collected evidence. Triage must not decide which artifacts are
+allowed into distillation.
+
+4A. LIGHTWEIGHT TRIAGE
+Think of this as a quick first look:
+"Is there anything here that deserves a closer investigation?"
+
+It can identify candidate indicators such as:
+- suspicious application activity;
+- deletion indicators;
+- hiding indicators;
+- encryption indicators;
+- manipulation indicators;
+- unusual timestamps;
+- unusual relationships between artifacts;
+- known anti-forensic signatures;
+- missing or displaced expected artifacts.
+
+The output is a list of candidate applications, behaviors, events, or artifacts that
+may deserve further examination.
+
+Important:
+- Triage is a prioritization step, not a verdict.
+- A candidate flag does not prove anti-forensic behavior.
+- No application should be treated as guilty just because it was flagged.
+- An artifact that was not flagged may still become relevant later.
+
+In the current pipeline, this is a lightweight scripted/system processing function.
+The deeper reasoning and investigation happen in Box 5.
+
+4B. EVIDENCE DISTILLATION
+This function processes EVERY collected artifact, not just the items selected by triage.
+
+It creates compact, structured representations that make the evidence easier for the
+agent to reason over.
+
+It should:
+- read every collected artifact in full using deterministic processing where possible;
+- create compact structured records;
+- preserve timestamps, identifiers, relationships, and signals;
+- flag faint or rare signals;
+- compute cross-artifact links where supported;
+- assign evidence IDs to extracted facts;
+- preserve access to the complete underlying evidence.
+
+Why this matters:
+The agent should not have to place every raw file or large database into its reasoning
+context at once. It can work with a compact representation and retrieve the full source
+when needed.
+
+The guiding principle is:
+
+"Reduce what the LLM sees, not what the evidence contains."
+
+Output of Stage 4:
+- Triage candidates to guide attention.
+- A comprehensive structured evidence representation.
+- Evidence IDs and links back to the full evidence.
+
+================================================================================================================
+THE AI FORENSIC INVESTIGATION AGENT — BOX 5
+THE CORE INVESTIGATION LOOP
+================================================================================================================
+
+This is the main reasoning part of the system.
+
+The agent receives:
+- the case scope;
+- triage candidates;
+- the comprehensive distilled evidence;
+- access to permitted forensic tools;
+- relevant domain knowledge from the Knowledge Base / RAG.
+
+The agent must investigate the evidence rather than simply accept the triage result.
+It forms possible explanations, decides what it needs to know next, retrieves evidence
+through controlled tools, compares sources, tests innocent explanations, and verifies
+its claims.
+
+The loop is bounded. The agent must follow the experiment's tool, time, and iteration
+limits. If it cannot resolve the question within those limits, it must report the
+uncertainty instead of inventing a conclusion.
+
+TWO RESOURCES SIT ALONGSIDE THE INVESTIGATION
+
+A. CASE / EVIDENCE MEMORY
+This is the agent's notebook for the current case.
+
+It tracks:
+- what evidence has already been examined;
+- what new evidence has been retrieved;
+- which hypotheses are active;
+- which hypotheses have been dropped or weakened;
+- what questions remain unanswered;
+- what actions and tool calls have already been performed.
+
+This memory belongs to the current investigation. It is not the permanent knowledge base.
+
+B. KNOWLEDGE BASE / RAG
+This is the domain reference the agent can consult while investigating.
+
+It may contain:
+- anti-forensic behavior classes and definitions;
+- artifact signatures;
+- normal application and system baselines;
+- mobile forensic knowledge;
+- known behavior patterns.
+
+The Knowledge Base helps the agent understand what an artifact or behavior may mean.
+It is NOT the evidence from this particular phone.
+
+Important distinction:
+Knowledge tells the agent what to look for and how to interpret known patterns.
+Case evidence is what allows the agent to support a finding about this device.
+
+The Knowledge Base is positioned beside the Bounded AI Investigation and supplies
+context to it. It is not a numbered stage and it does not replace case evidence.
+
+----------------------------------------------------------------------------------------------------------------
+LOOP STEP 5.1 — CASE / EVIDENCE MEMORY
+----------------------------------------------------------------------------------------------------------------
+
+The agent's running notebook.
+
+The agent asks:
+"What have I examined? What did I find? What theories am I considering? What have I
+already ruled out? What do I still need to know?"
+
+The memory should keep a traceable record of the investigation state. It should not
+silently erase earlier hypotheses or observations when the agent changes its mind.
+
+Example:
+- Examined usage statistics for a time period.
+- Found an unusual application event.
+- Hypothesis: the application may have performed a deletion-related action.
+- Still need to examine logs and relevant database records.
+- No conclusion has been reached.
+
+----------------------------------------------------------------------------------------------------------------
+LOOP STEP 5.2 — HYPOTHESIS GENERATION / REVISION (5W1H)
+----------------------------------------------------------------------------------------------------------------
+
+The agent forms a testable explanation using the six investigator questions:
+
+WHAT happened?
+WHO or WHAT application/process may have caused it?
+WHEN did it happen?
+WHERE is the relevant evidence?
+WHY might the behavior have occurred?
+HOW could the behavior have been performed?
+
+The agent should consider more than one explanation when the evidence allows it.
+
+For example:
+- Hypothesis A: an application performed a file-wiping operation.
+- Hypothesis B: the file was removed through ordinary user activity.
+- Hypothesis C: the file is absent because the relevant storage location was not collected.
+
+The agent must not lock itself into its first guess. Each time new evidence is retrieved,
+it can revise or reject a hypothesis.
+
+Why this matters:
+A system that only searches for evidence supporting its first theory can produce
+misleading conclusions.
+
+----------------------------------------------------------------------------------------------------------------
+LOOP STEP 5.3 — INVESTIGATION PLANNING
+----------------------------------------------------------------------------------------------------------------
+
+The agent decides what it should do next to test its hypotheses.
+
+It should:
+- break the investigation question into smaller tasks;
+- identify the evidence needed to answer each task;
+- decide which artifact source may contain that evidence;
+- prioritize the next useful action;
+- formulate a targeted query for a forensic tool.
+
+Example:
+"I have an unusual usage-statistics event. I should check whether logcat contains a
+related event around the same time and whether the application has a relevant record
+in its private database."
+
+The plan should explain why the next action is useful. The agent should avoid repeating
+the same query without a reason.
+
+----------------------------------------------------------------------------------------------------------------
+LOOP STEP 5.4 — TOOL SELECTION + SCHEMA VALIDATION
+----------------------------------------------------------------------------------------------------------------
+
+The agent selects a permitted forensic tool for the planned task.
+
+Depending on what is implemented, the toolbox may include tools for:
+- querying normalized evidence;
+- reading SQLite databases;
+- examining logcat records;
+- examining usage statistics;
+- inspecting filesystem metadata;
+- examining media metadata;
+- retrieving application information;
+- checking hashes or integrity records.
+
+The agent must use only the allow-listed tools made available by the experiment.
+
+Before a tool runs:
+1. The agent proposes the tool and its inputs.
+2. The request is checked against the tool's schema and execution rules.
+3. If the request is invalid, the system returns a structured error and the agent
+   re-plans.
+4. If the request is valid, execution is permitted.
+
+Why the validation gate matters:
+The agent should not be able to run arbitrary commands just because it generated a
+convincing explanation. The tool interface controls what it can do.
+
+An LLM rationale alone does NOT authorize execution.
+
+----------------------------------------------------------------------------------------------------------------
+LOOP STEP 5.5 — TARGETED EVIDENCE RETRIEVAL
+----------------------------------------------------------------------------------------------------------------
+
+The agent now retrieves the specific evidence needed for its current question.
+
+The sequence is:
+
+PROPOSE -> VERIFY -> ACCEPT
+
+PROPOSE:
+The agent proposes a targeted evidence query or forensic action.
+
+VERIFY:
+The system checks the request against the allow-list, schema, case scope, and execution
+constraints.
+
+ACCEPT:
+The approved tool executes and returns an actual result. Only then can the agent use
+that result as retrieved evidence.
+
+The purpose is not to collect everything again. Stage 4 already performed broad
+collection and distillation. This step lets the agent selectively inspect additional
+details or retrieve source evidence needed to test a hypothesis.
+
+Every tool result has TWO linked views:
+
+1. FULL RAW
+This is the complete, unmodified output returned by the forensic tool.
+
+2. PROJECTED
+This is a compact subset of fields that the agent can use for reasoning. It must retain
+evidence IDs or references that connect it back to the FULL RAW result.
+
+THE AUDIT EVIDENCE STORE — WHERE IT FITS
+
+The Audit Evidence Store is connected directly to the FULL RAW branch of Step 5.5.
+
+Its job is to preserve:
+- complete, unmodified tool outputs;
+- the evidence IDs associated with the result;
+- the tool operation that produced the result;
+- provenance needed to retrieve and verify the original output later.
+
+The PROJECTED view continues into Step 5.6 for agent reasoning. The FULL RAW output is
+preserved in the Audit Evidence Store.
+
+Do not confuse the three resources:
+- Case / Evidence Memory = the agent's notebook for this case.
+- Knowledge Base / RAG = persistent domain knowledge.
+- Audit Evidence Store = complete raw outputs from targeted tool operations.
+
+Why this matters:
+The agent can reason over a smaller representation without losing the ability to trace
+a claim back to the complete tool output.
+
+A proposed query is not a finding. A model-generated statement is not a tool result.
+The evidence returned by the tool must support the claim.
+
+----------------------------------------------------------------------------------------------------------------
+LOOP STEP 5.6 — CORRELATION + CONSISTENCY
+----------------------------------------------------------------------------------------------------------------
+
+This is one of the most important reasoning steps.
+
+The agent compares evidence from different sources and asks:
+"Do these artifacts tell a consistent story?"
+
+It examines:
+- relationships across artifact sources;
+- timestamps and event ordering;
+- application and system relationships;
+- corroborating signals;
+- conflicting signals;
+- whether a proposed cause is consistent with the observed records.
+
+Example:
+Suppose a file-related record suggests that a file existed at a particular time, while
+another source suggests that it was removed. The agent should compare the timestamps,
+record meanings, source reliability, and collection context. It should then determine
+whether the records actually conflict or whether they describe different stages of
+the file's lifecycle.
+
+The agent must not assume that two records refer to the same event just because their
+timestamps are close.
+
+EXPECTED-ARTIFACT / ABSENCE ANALYSIS
+
+The agent should also ask:
+"If this hypothesis were true, what artifacts would I normally expect to see?"
+
+It then checks whether those artifacts are:
+- present;
+- absent;
+- altered;
+- displaced;
+- inaccessible; or
+- not collected.
+
+An absent artifact may have several explanations. It may never have been created, may
+be stored elsewhere, may have been rotated, may be inaccessible under the acquisition
+mode, or may have been deleted.
+
+The rule is:
+
+MISSING EVIDENCE DOES NOT AUTOMATICALLY MEAN DELETION.
+
+The agent must investigate the reason for the absence before making a claim.
+
+The current tool gate uses the same inventory as distillation. It permits
+file reads for listed, included paths through their assigned reader. The
+audit retains failed reads and denied requests as operation history. Evidence
+IDs identify successful results. Box 5.6 treats guessed, unsupported, and
+unreadable paths as coverage limits. A claim about missing content within a
+parsed file still requires supporting evidence.
+
+----------------------------------------------------------------------------------------------------------------
+LOOP STEP 5.7 — ALTERNATIVE-HYPOTHESIS CHECK (ACH)
+----------------------------------------------------------------------------------------------------------------
+
+Before concluding that anti-forensic behavior occurred, the agent must ask:
+"Could there be another explanation?"
+
+At minimum, test these alternatives:
+- Could this be normal application behavior?
+- Could another application or process have caused it?
+- Could Android or another system component explain it?
+- Could acquisition or collection limitations explain the observation?
+
+For each plausible alternative, the agent should identify:
+- evidence supporting the alternative;
+- evidence contradicting the alternative;
+- what additional evidence could distinguish it from the leading hypothesis.
+
+Why this matters:
+The same artifact pattern may have more than one explanation. A deletion-like event,
+for example, does not automatically establish malicious or anti-forensic intent.
+
+The agent should not dismiss an ordinary explanation simply because an anti-forensic
+explanation seems more interesting.
+
+In the current implementation, the bounded loop records the exact claim each ACH
+check assessed. The latest check must clear and its claim must match the claim
+in a proposed `detected` verdict. If the reported operation, actor, or scope
+changes, the agent must check that revised claim. The system tracks confidence
+limits for each claim across intervening checks.
+
+----------------------------------------------------------------------------------------------------------------
+DECISION — IS THE AVAILABLE EVIDENCE SUFFICIENT?
+----------------------------------------------------------------------------------------------------------------
+
+If NO:
+- Update Case / Evidence Memory.
+- Revise or drop hypotheses.
+- Identify the remaining evidence gap.
+- Return to hypothesis generation and/or investigation planning.
+- Retrieve additional evidence through the validated tool process.
+- Repeat the loop within the configured limits.
+
+Example:
+"I'm not yet sure whether this was an application-driven deletion or normal cleanup.
+I should inspect the related database record and check whether the system logs show
+a matching event."
+
+If YES:
+Proceed to Step 5.8.
+
+If the agent reaches its tool-call, time, or iteration limit before resolving the question,
+it must stop and report what remains uncertain. It must not manufacture a confident answer.
+
+----------------------------------------------------------------------------------------------------------------
+LOOP STEP 5.8 — SELF-VERIFICATION
+----------------------------------------------------------------------------------------------------------------
+
+Before leaving the investigation loop, the agent checks its own proposed claims.
+
+For every important claim, it asks:
+- Which evidence ID supports this?
+- Can I retrieve the corresponding source or FULL RAW output?
+- Does the source actually say what I claim it says?
+- Is there contradictory evidence?
+- Am I describing an observation, an inference, or a conclusion?
+- Have I considered plausible alternatives?
+
+If a claim is unsupported, the agent must flag it and investigate further when possible.
+It must not present the claim as verified.
+
+If the claim is supported, the agent records the evidence references and verification
+result.
+
+The agent exits the loop when it has a sufficiently supported result, or when it must
+stop because of a documented evidence or execution limitation.
+
+================================================================================================================
+PRODUCING THE FINDING AND REPORT
+================================================================================================================
+
+After the bounded investigation, the pipeline moves through Boxes 6 to 10. These stages
+are still AI-agent responsibilities, but they are separate from the internal 5.1–5.8
+investigation loop.
+
+6. ANTI-FORENSIC BEHAVIOR CLASSIFICATION  [A]
+The agent now assigns a category to the behavior, but only when the evidence supports it.
+
+For a provisional artifact-wiping detection, the current execution check
+looks in the cited reader results for a report with a successful target,
+a wiping method, and a recorded time window. It looks for a logcat file
+action on that target within the reported window. It reports the matching
+source IDs and paths. Usage, settings, and failed file reads can explain
+context. The current check handles this report-and-log combination.
+Other evidence combinations and attribution of the actor require separate
+assessment. The comparison uses the timestamps as recorded in the capture.
+
+The current bounded loop checks a provisional `not_detected` verdict before
+accepting it. Every cited ID must exist in the audit store, and at least one
+must identify a successful case-file reader result. If the check fails, the
+agent can examine more evidence, repair its citations, or conclude
+`inconclusive`. The minimum check establishes that a source was examined.
+The agent must still explain whether the sources cover the behavior in question.
+
+Use the current implemented taxonomy:
+
+- Artifact Wiping (AW)
+- Trail Obfuscation (TO)
+- Data Hiding (DH) — includes encryption
+- Privacy-Invasive Applications (PIA)
+- Unclassified
+
+Important:
+- Encryption is NOT a separate category; it is included under Data Hiding (DH).
+- AT and AAF are out of scope.
+- Do not invent additional categories.
+- Use Unclassified when the evidence does not support a specific category.
+- Classification follows the investigation; it does not dictate what evidence the agent
+  searches for.
+
+The responsible application or process should be identified only when evidence supports
+that attribution. If the behavior can be classified but the responsible application
+cannot be established, say so clearly.
+
+7. EVIDENCE ATTRIBUTION + SYNTHESIS  [A]
+The agent brings the relevant evidence together.
+
+It identifies:
+- which artifacts support the finding;
+- which artifacts contradict the finding;
+- which application or event each artifact can be attributed to, when supported;
+- how the evidence items connect across sources;
+- where each item came from.
+
+This is where the agent explains why the pieces of evidence belong in the same account
+of what happened.
+
+Do not attribute a system-level artifact to an application solely because the timestamps
+are close. Do not perform post-hoc searches just to make a classification look correct.
+
+8. INTEGRITY + CONSISTENCY ASSESSMENT  [A]
+The agent assesses whether the evidence used in the explanation is trustworthy and
+internally consistent.
+
+It checks:
+- available hashes and integrity-verification records;
+- conflicting artifact values or timestamps;
+- whether normalized records preserve the source meaning;
+- source provenance and reliability;
+- acquisition, collection, and parser limitations.
+
+This stage is not permission to claim that everything is intact. The agent must report
+what was actually checked and what could not be checked.
+
+9. TIMELINE RECONSTRUCTION  [A]
+The agent reconstructs the supported sequence of events:
+
+BEFORE -> DURING -> AFTER
+
+For example:
+- BEFORE: the relevant application or file state before the suspected behavior.
+- DURING: evidence of the event or behavior itself.
+- AFTER: residual traces, resulting state, or later activity.
+
+The timeline may use application timestamps, system timestamps, file timestamps, log
+events, database records, and other available evidence.
+
+Every important timeline entry should include:
+- the timestamp as recorded;
+- the normalized timestamp, if applicable;
+- the event description;
+- the evidence ID and source;
+- any uncertainty about the time or ordering.
+
+Do not invent timestamps or imply a precise sequence when the available timestamps do
+not support it.
+
+10. EVIDENCE-GROUNDED EXPLANATION  [A]
+The agent now writes the explanation of what it believes happened and why.
+
+The explanation should include:
+- the finding or conclusion;
+- the anti-forensic behavior category, if supported;
+- the application or process attribution, if supported;
+- supporting evidence;
+- contradicting evidence;
+- cross-artifact correlations;
+- the reconstructed timeline;
+- the reasoning connecting the evidence to the conclusion;
+- confidence and uncertainty;
+- negative indicators or expected artifacts not found;
+- acquisition, collection, and analysis limitations.
+
+Every substantive claim must point to preserved evidence and a reproducible forensic
+operation.
+
+Keep these three things separate:
+OBSERVATION — what the artifact directly records.
+INFERENCE   — what the observation may indicate.
+CONCLUSION  — the explanation supported after testing evidence and alternatives.
+
+This traceability is what makes the next stage, human review, meaningful.
+
+================================================================================================================
+THE HUMAN REVIEW AND FINAL REPORT
+================================================================================================================
+
+11. INVESTIGATOR REVIEW / GATE  [H]
+A human investigator reviews the agent's explanation and the evidence references.
+
+The investigator should be able to follow the agent's citations back to the actual
+artifact or preserved tool output and check whether the source supports the claim.
+
+The investigator can:
+
+CONFIRM
+The investigator accepts the explanation as sufficiently supported. The workflow
+proceeds to the final forensic report.
+
+REQUEST MORE EVIDENCE
+The investigator identifies a gap or asks for another examination. The work returns
+to Box 5, Bounded AI Investigation. The agent updates its case memory and plans the
+next permitted action.
+
+REDIRECT INVESTIGATION
+The investigator asks the agent to examine another question or reconsider the direction.
+The work returns to Box 5. The earlier investigation history is preserved.
+
+Important:
+- The human always retains the review decision.
+- Do not claim that a human confirmed the result unless they explicitly did so.
+- Human review checks whether the claims are supported by real evidence. It does not
+  replace the agent's responsibility to test alternative explanations inside the loop.
+
+12. FORENSIC REPORT  [A/H]
+The final report brings together the finding and the supporting investigation record.
+
+It should include:
+- the case scope;
+- acquisition and preservation information;
+- artifact sources and collection limitations;
+- the investigation summary;
+- relevant tool operations and evidence references;
+- anti-forensic behavior classification;
+- supporting and contradicting artifacts;
+- evidence correlations and attribution;
+- the reconstructed timeline;
+- reasoning and alternative explanations considered;
+- confidence, uncertainty, and limitations;
+- the investigator's review decision and verification record.
+
+The report must not overstate what the evidence establishes. If the investigation is
+unresolved, the report should say so.
+
+The final two stages are deliberately outside the Agent Zone in the pipeline diagram:
+the investigator review is a human decision, and the forensic report is the final
+reporting output after that review.
+
+================================================================================================================
+HOW TO THINK ABOUT THE THREE EVIDENCE / KNOWLEDGE RESOURCES
+================================================================================================================
+
+These three components have different jobs. Do not mix them up.
+
+1. CASE / EVIDENCE MEMORY
+The agent's notebook for one investigation.
+It tracks the current hypotheses, examined evidence, questions, actions, and progress.
+
+2. KNOWLEDGE BASE / RAG
+Long-term forensic and anti-forensic domain knowledge.
+It helps the agent interpret patterns and understand expected behavior. It is not proof
+of what happened on the current device.
+
+3. AUDIT EVIDENCE STORE
+A record of the complete, unmodified FULL RAW outputs returned by targeted forensic
+tools in Step 5.5. It allows later inspection and verification of what the tool actually
+returned.
+
+A simple way to remember:
+
+CASE MEMORY      = What have I done and learned in this case?
+KNOWLEDGE BASE   = What general forensic knowledge can help me?
+AUDIT STORE      = What exactly did the forensic tool return?
+
+================================================================================================================
+EXPERIMENT GUIDE — HOW TO RUN A TEST CASE
+================================================================================================================
+
+The following describes how to use the pipeline in a controlled experiment. The exact
+device, apps, test actions, and tools must be defined by the experiment setup.
+
+1. PREPARE THE TEST
+Record:
+- experiment ID and case ID;
+- device model and Android version, if known;
+- rooted or non-rooted condition;
+- the test condition and actions performed;
+- expected evidence sources;
+- acquisition and collection limitations;
+- available forensic tools and their schemas;
+- configured tool-call, time, or investigation-round limits.
+
+2. KEEP GROUND TRUTH SEPARATE
+For an evaluation intended to test discovery, maintain the ground-truth record separately
+from the agent's input.
+
+The ground truth may record:
+- which application was used;
+- which behavior or action was performed;
+- target files or artifacts;
+- event timing and experiment phase;
+- expected residual traces;
+- known limitations of the test.
+
+Do not reveal the target application or planted behavior to the agent if the purpose of
+the experiment is to test whether it can discover them from evidence.
+
+The evaluation harness may use the ground truth after the run to assess the agent.
+The agent's investigation must be based on the evidence it was authorized to examine.
+
+3. RUN THE PIPELINE
+For each test case:
+- define the scope;
+- acquire and preserve the evidence;
+- collect and normalize available artifacts;
+- run triage and distillation;
+- provide the prepared case evidence and domain context to the agent;
+- let the agent investigate using the validated tool interface;
+- preserve tool operations and raw outputs;
+- record hypotheses, evidence correlations, and verification;
+- classify the behavior only after investigation;
+- synthesize evidence and assess integrity/consistency;
+- reconstruct the timeline;
+- prepare the evidence-grounded explanation;
+- obtain human review;
+- produce the forensic report.
+
+4. LOG THE EXPERIMENT
+Keep enough information to reproduce and evaluate the run:
+- acquisition mode and hashes;
+- artifact sources collected;
+- parser and collection errors;
+- triage output;
+- distillation output and evidence IDs;
+- agent/model configuration, if applicable;
+- Knowledge Base / RAG version or snapshot, if applicable;
+- each tool request and validation result;
+- FULL RAW output references;
+- PROJECTED evidence supplied to the agent;
+- hypothesis changes and investigation decisions;
+- number of tool calls and investigation rounds;
+- self-verification results;
+- investigator review outcome;
+- final report.
+
+5. COMPARE WITH GROUND TRUTH AFTER THE RUN
+Only after the agent has completed its investigation should the evaluation compare the
+agent's findings with the separately stored ground truth.
+
+The four current research questions guide the evaluation:
+
+RQ1 — EFFECTIVENESS
+Can the system detect and classify anti-forensic behavior from mobile forensic evidence?
+
+RQ2 — INVESTIGATION AND EVIDENCE RECONSTRUCTION
+Can the agent reason across heterogeneous mobile forensic evidence to detect and
+reconstruct anti-forensic activity when direct evidence is absent, altered, or
+inconsistent, and produce evidence-grounded findings?
+
+RQ3 — EFFICIENCY AND RELIABILITY
+Can bounded agentic investigation improve investigation efficiency while maintaining
+reliable, reproducible, and evidence-grounded conclusions?
+
+RQ4 — ROBUSTNESS TO UNSEEN ANTI-FORENSIC BEHAVIOR
+How robustly can the proposed system investigate anti-forensic behaviors that are not
+represented in its prior knowledge base?
+
+Possible measurements include detection and classification outcomes, evidence-linking
+quality, timeline accuracy, number of tool calls, investigation rounds, execution time,
+reproducibility, and performance on held-out behaviors. Only report measurements that
+the experiment actually collects and defines.
+
+================================================================================================================
+SCOPE AND IMPLEMENTATION DECISIONS TO REMEMBER
+================================================================================================================
+
+- The investigation is device-wide: the agent receives a device evidence collection,
+  not a preselected suspect application.
+- CleanerScope is the starting testbed for the initial artifact-wiping (AW) evaluation.
+  It provides a basis for repeatable Android experiments and captured artifacts.
+- The first evaluated vertical slice can focus on Artifact Wiping (AW), while the
+  architecture is designed to support investigation of other in-scope behaviors.
+- The agent must not be given hidden ground-truth labels during a discovery evaluation.
+- The Knowledge Base should contain domain knowledge, behavior classes, artifact
+  signatures, and normal baselines; it should not become a list of suspect app names
+  used to decide the answer.
+- Triage prioritizes; it does not decide.
+- Distillation processes all collected artifacts, not only triage candidates.
+- The Audit Evidence Store preserves FULL RAW tool outputs from Step 5.5.
+- The agent reasons over PROJECTED evidence but must be able to trace claims back to
+  the FULL RAW output or original collected artifact.
+- The implemented taxonomy is AW / TO / DH / PIA / Unclassified.
+- Encryption is included under DH. AT and AAF are out of scope.
+- The final investigator review and forensic report are outside the Agent Zone.
+
+================================================================================================================
+KEY RULES — DO NOT VIOLATE
+================================================================================================================
+
+1. Do not give the agent the target application name in a discovery experiment.
+2. Do not treat triage candidates as confirmed findings.
+3. Do not allow triage to restrict evidence distillation.
+4. Do not discard complete evidence after creating compact representations.
+5. Do not confuse Case / Evidence Memory with the Knowledge Base.
+6. Do not confuse either memory resource with the Audit Evidence Store.
+7. Do not execute tools without allow-list and schema validation.
+8. Do not treat a proposed tool call or model-generated statement as a verified result.
+9. Do not claim that missing evidence proves deletion.
+10. Do not ignore contradictory evidence.
+11. Do not skip alternative-hypothesis testing.
+12. Do not attribute behavior to an application without supporting evidence.
+13. Do not classify before the investigation has gathered and tested evidence.
+14. Do not use Encryption as a separate taxonomy category; it belongs under DH.
+15. Do not use AT or AAF; they are out of scope.
+16. Do not present an unsupported claim as verified.
+17. Do not claim human confirmation unless the investigator has explicitly confirmed.
+18. Every important claim must trace to a preserved artifact and a reproducible operation.
+
+================================================================================================================
+THE ONE RULE TO REMEMBER
+================================================================================================================
+
+                         EVIDENCE  ->  REASONING  ->  VERIFIED CONCLUSION
+
+The agent's job is not to produce the most convincing story. Its job is to investigate
+the available evidence, test competing explanations, preserve traceability, and explain
+only what the evidence supports.
+
+END OF PLAIN-ENGLISH EXPERIMENT WALKTHROUGH

@@ -1,0 +1,393 @@
+                         MOBILE DEVICE
+                              |
+                              v
++--------------------------------------------------------------+
+| 1. SCOPE-SETTING                                      [H]    |
+|                                                              |
+|    Define investigation scope:                               |
+|    "Examine THIS device for possible anti-forensic activity."|
+|                                                              |
+|    • Human defines the device/case scope.                    |
+|    • Human does NOT need to identify the suspicious app      |
+|      or behavior.                                            |
++------------------------------+-------------------------------+
+                               |
+                               v
++--------------------------------------------------------------+
+| 2. ACQUISITION + PRESERVATION                         [S]    |
+|    (Collection / Preservation)                                |
+|                                                              |
+|    • Acquire forensic copies.                                |
+|    • Support rooted / non-rooted modes.                      |
+|    • Hash acquired evidence.                                 |
+|    • Verify integrity of forensic copies.                    |
+|    • Agent works only from preserved copies.                 |
++------------------------------+-------------------------------+
+                               |
+                               v
++--------------------------------------------------------------+
+| 3. BROAD ARTIFACT COLLECTION + NORMALIZATION          [S]    |
+|    (Collection)                                               |
+|                                                              |
+|    Collect available/relevant sources:                       |
+|    • Usage statistics          • MediaStore                  |
+|    • Logcat / system logs      • EXIF / media metadata        |
+|    • SharedPreferences         • dumpsys                     |
+|    • SQLite databases          • Filesystem metadata          |
+|    • WAL / journal artifacts   • App/package information     |
+|    • Other available mobile artifacts                        |
+|                                                              |
+|    Normalize timestamps, formats, schemas, and identifiers.  |
+|    Evidence remains device-wide and is NOT prematurely       |
+|    attributed to an application.                             |
+|    Inventory records supplied files and reader coverage.     |
+|    Boxes 4B and 5.4–5.6 share this inventory.                |
++------------------------------+-------------------------------+
+                               |
+                               v
++--------------------------------------------------------------+
+| 4. EVIDENCE PROCESSING (TRIAGE + DISTILLATION)         [S]   |
+|    (Examination / deterministic script processing)           |
+|                                                              |
+|  +------------------------------+  +------------------------+ |
+|  | 4A. LIGHTWEIGHT TRIAGE       |  | 4B. EVIDENCE           | |
+|  |                              |  |     DISTILLATION        | |
+|  | Identify candidate:          |  |                        | |
+|  | • Suspicious applications    |  | • Read EVERY collected| |
+|  | • Suspicious behaviors       |  |   artifact in full.   | |
+|  | • Deletion indicators        |  | • Create compact      | |
+|  | • Hiding indicators          |  |   structured records. | |
+|  | • Encryption indicators      |  | • Preserve timestamps,| |
+|  | • Manipulation indicators    |  |   IDs, relationships, | |
+|  | • Unusual timestamps         |  |   and signals.        | |
+|  | • Unusual relationships      |  | • Flag faint/rare     | |
+|  | • Known AF signatures        |  |   signals.            | |
+|  | • Missing/displaced expected |  | • Preserve access to | |
+|  |   artifacts                  |  |   complete evidence. | |
+|  |                              |  | • Compute cross-     | |
+|  | OUTPUT: candidate apps,      |  |   artifact links.     | |
+|  | behaviors, events, artifacts |  | • Tag every fact with| |
+|  | for investigation.           |  |   an evidence ID.     | |
+|  +------------------------------+  +------------------------+ |
+|                                                              |
+|  IMPORTANT: TRIAGE PRIORITIZES. It does NOT make the final   |
+|  finding. Distillation processes ALL collected artifacts;    |
+|  it is NOT restricted to triage candidates.                  |
+|                                                              |
+|  PRINCIPLE: "Reduce what the LLM sees, not what the evidence |
+|  contains." Full evidence remains preserved and retrievable.|
++------------------------------+-------------------------------+
+                               |
+                               v
+================================================================================================================
+                                                   AGENT ZONE
+================================================================================================================
+
++-----------------------------+     +------------------------------------------------------------------------+
+| KNOWLEDGE BASE / RAG        |     | 5. BOUNDED AI INVESTIGATION [A]                                        |
+|                             |     |    Examination + Analysis / bounded ReAct loop                          |
+| Long-term domain knowledge: |     |                                                                        |
+|                             |     |    The agent maintains case-specific memory, forms and tests           |
+| • Anti-forensic classes     |     |    hypotheses, and retrieves evidence through controlled tools.         |
+| • Artifact signatures       |     |                                                                        |
+| • Normal app/system         |     |    +----------------------------------------------------------------+  |
+|   baselines                 |     |    | 5.1 CASE / EVIDENCE MEMORY                                      |  |
+| • Forensic knowledge        |     |    |                                                                |  |
+| • Known behavior patterns  |     |    | • Examined and discovered evidence                               |  |
+|                             |     |    | • Active and dropped hypotheses                                  |  |
+| RAG provides contextual    |     |    | • Unanswered questions                                           |  |
+| knowledge to guide the     |     |    | • Investigation history and tool results                         |  |
+| investigation.             |     |    +-------------------------------+--------------------------------+  |
+|                             |     |                                    |                                   |
+| NOT case evidence. It      |     |                                    v                                   |
+| cannot prove a finding.    |     |    +----------------------------------------------------------------+  |
++--------------+--------------+     |    | 5.2 HYPOTHESIS GENERATION / REVISION (5W1H)                       |  |
+               |                    |    |                                                                |  |
+               +------------------->|    | • What happened?             • Who/what caused it?              |  |
+                 Domain context    |    | • When and where?             • Why and how?                     |  |
+                                    |    |                                                                |  |
+                                    |    | Revise or drop hypotheses as evidence changes.                  |  |
+                                    |    +-------------------------------+--------------------------------+  |
+                                    |                                    |                                   |
+                                    |                                    v                                   |
+                                    |    +----------------------------------------------------------------+  |
+                                    |    | 5.3 INVESTIGATION PLANNING                                     |  |
+                                    |    |                                                                |  |
+                                    |    | • Break the investigation question into subtasks.             |  |
+                                    |    | • Identify evidence needed to test each hypothesis.           |  |
+                                    |    | • Prioritize the next investigation action.                   |  |
+                                    |    | • Form a targeted query for a forensic tool.                 |  |
+                                    |    +-------------------------------+--------------------------------+  |
+                                    |                                    |                                   |
+                                    |                                    v                                   |
+                                    |    +----------------------------------------------------------------+  |
+                                    |    | 5.4 TOOL SELECTION + SCHEMA VALIDATION GATE                    |  |
+                                    |    |                                                                |  |
+                                    |    | • Select an allow-listed, typed forensic tool.                |  |
+                                    |    | • Validate the requested tool and inputs against its schema.  |  |
+                                    |    | • Check the file and reader against the case inventory.       |  |
+                                    |    |                                                                |  |
+                                    |    | INVALID  -> structured error -> re-plan                       |  |
+                                    |    | VALID    -> permit execution                                   |  |
+                                    |    |                                                                |  |
+                                    |    | An LLM rationale alone does NOT authorize execution.          |  |
+                                    |    +-------------------------------+--------------------------------+  |
+                                    |                                    |                                   |
+                                    |                                    | Valid tool request               |
+                                    |                                    v                                   |
+                                    |    +----------------------------------------------------------------+  |
+                                    |    | 5.5 TARGETED EVIDENCE RETRIEVAL                                |  |
+                                    |    |                                                                |  |
+                                    |    | PROPOSE  ->  VERIFY  ->  ACCEPT                                |  |
+                                    |    |                                                                |  |
+                                    |    | • Check the proposed query/action before execution.           |  |
+                                    |    | • Execute the approved forensic tool.                         |  |
+                                    |    | • A proposed claim is not a finding until supported by a      |  |
+                                    |    |   real tool result and its preserved evidence.                |  |
+                                    |    |                                                                |  |
+                                    |    | Tool output creates TWO linked views:                          |  |
+                                    |    |                                                                |  |
+                                    |    |   FULL RAW  = complete, unmodified tool output.                |  |
+                                    |    |   PROJECTED = compact field subset for agent reasoning.       |  |
+                                    |    |                                                                |  |
+                                    |    |   FULL RAW branch:                                             |  |
+                                    |    |       +----------------------------------------------------+   |  |
+                                    |    |       | AUDIT EVIDENCE STORE                               |   |  |
+                                    |    |       | • Preserve complete, unmodified tool output.       |   |  |
+                                    |    |       | • Record evidence IDs, tool-operation references,  |   |  |
+                                    |    |       |   and provenance.                                  |   |  |
+                                    |    |       | • Keep outputs available for later inspection     |   |  |
+                                    |    |       |   and claim verification.                          |   |  |
+                                    |    |       +----------------------------------------------------+   |  |
+                                    |    |                                                                |  |
+                                    |    |   PROJECTED branch: continue to Box 5.6 for agent reasoning.   |  |
+                                    |    |   PROJECTED retains evidence IDs / references to FULL RAW.     |  |
+                                    |    +-------------------------------+--------------------------------+  |
+                                    |                                    |                                   |
+                                    |                                    | PROJECTED evidence                |
+                                    |                                    v                                   |
+                                    |    +----------------------------------------------------------------+  |
+                                    |    | 5.6 CORRELATION + CONSISTENCY                                  |  |
+                                    |    |                                                                |  |
+                                    |    | • Correlate evidence across artifact sources.                  |  |
+                                    |    | • Examine temporal and application relationships.             |  |
+                                    |    | • Check causal/contextual consistency.                         |  |
+                                    |    | • Identify corroborating and conflicting signals.            |  |
+                                    |    |                                                                |  |
+                                    |    | EXPECTED-ARTIFACT / ABSENCE ANALYSIS                           |  |
+                                    |    | • Identify expected artifacts that are missing, altered,      |  |
+                                    |    |   or displaced; investigate possible explanations.           |  |
+                                    |    | • Missing evidence does NOT automatically mean deletion.     |  |
+                                    |    +-------------------------------+--------------------------------+  |
+                                    |                                    |                                   |
+                                    |                                    v                                   |
+                                    |    +----------------------------------------------------------------+  |
+                                    |    | 5.7 ALTERNATIVE-HYPOTHESIS CHECK (ACH)                         |  |
+                                    |    |                                                                |  |
+                                    |    | Test whether observations could be explained by:              |  |
+                                    |    | • Normal application behavior                                  |  |
+                                    |    | • Another application                                          |  |
+                                    |    | • Android / system behavior                                    |  |
+                                    |    | • Acquisition or collection limitations                       |  |
+                                    |    +-------------------------------+--------------------------------+  |
+                                    |                                    |                                   |
+                                    |                                    v                                   |
+                                    |    +----------------------------------------------------------------+  |
+                                    |    | DECISION: IS THE AVAILABLE EVIDENCE SUFFICIENT?                |  |
+                                    |    +-------------------------------+--------------------------------+  |
+                                    |                           |                        |                   |
+                                    |                          NO                       YES                  |
+                                    |                           |                        |                   |
+                                    |                           v                        v                   |
+                                    |    +------------------------------+  +--------------------------------+ |
+                                    |    | UPDATE INVESTIGATION STATE  |  | 5.8 SELF-VERIFICATION           | |
+                                    |    |                              |  |                                | |
+                                    |    | • Update case/evidence memory|  | • Check every proposed claim    | |
+                                    |    | • Revise/drop hypotheses     |  |   against actual artifact refs. | |
+                                    |    | • Re-plan next action        |  | • Unsupported: flag and        | |
+                                    |    | • Retrieve targeted evidence |  |   investigate further.         | |
+                                    |    +---------------+--------------+  | • Supported: mark verified.    | |
+                                    |                    |                 +---------------+----------------+ |
+                                    |                    |                                 |                  |
+                                    |                    +---- RETURN TO 5.2 / 5.3         |                  |
+                                    |                          (bounded loop)              |                  |
+                                    |                                                      v                  |
+                                    |                                             Continue to Box 6          |
+                                    +------------------------------------------------------------------------+
+
+                                    | 
+                                    v
++--------------------------------------------------------------------------------------------------------------+
+| 6. ANTI-FORENSIC BEHAVIOR CLASSIFICATION [A]                                                                 |
+|    (Analysis)                                                                                                |
+|                                                                                                              |
+|    Evidence-supported classification using the implemented taxonomy:                                       |
+|    • Artifact Wiping (AW)       • Trail Obfuscation (TO)                                                     |
+|    • Data Hiding (DH) — includes encryption        • Privacy-Invasive Applications (PIA)                   |
+|    • Unclassified                                                                                           |
+|                                                                                                              |
+|    Encryption is NOT a separate category. AT and AAF are OUT OF SCOPE.                                       |
+|    Classification follows the investigation; it does not dictate what evidence the agent searches for.      |
++------------------------------------------------------+-------------------------------------------------------+
+                                                       |
+                                                       v
++--------------------------------------------------------------------------------------------------------------+
+| 7. EVIDENCE ATTRIBUTION + SYNTHESIS [A]                                                                      |
+|    (Analysis)                                                                                                |
+|                                                                                                              |
+|    • Identify supporting and contradicting artifacts.                                                       |
+|    • Attribute artifacts to apps/events when supported.                                                    |
+|    • Connect evidence across sources and preserve provenance.                                               |
+|    • Do not conduct post-hoc searches merely to justify a classification.                                   |
++------------------------------------------------------+-------------------------------------------------------+
+                                                       |
+                                                       v
++--------------------------------------------------------------------------------------------------------------+
+| 8. INTEGRITY + CONSISTENCY ASSESSMENT [A]                                                                    |
+|    (Analysis)                                                                                                |
+|                                                                                                              |
+|    • Verify evidence integrity.                                                                             |
+|    • Identify conflicting artifacts.                                                                        |
+|    • Assess internal consistency and evidence provenance/reliability.                                       |
++------------------------------------------------------+-------------------------------------------------------+
+                                                       |
+                                                       v
++--------------------------------------------------------------------------------------------------------------+
+| 9. TIMELINE RECONSTRUCTION [A]                                                                               |
+|    (Analysis / Reporting)                                                                                    |
+|                                                                                                              |
+|    Reconstruct BEFORE -> DURING -> AFTER using relevant application, system, file, and event timestamps      |
+|    and their temporal relationships.                                                                        |
++------------------------------------------------------+-------------------------------------------------------+
+                                                       |
+                                                       v
++--------------------------------------------------------------------------------------------------------------+
+| 10. EVIDENCE-GROUNDED EXPLANATION [A]                                                                        |
+|     (Reporting)                                                                                              |
+|                                                                                                              |
+|     Produce: finding, AF class, supporting/contradicting evidence, timeline, correlations, reasoning,       |
+|     confidence/uncertainty, negative indicators, and limitations.                                           |
+|                                                                                                              |
+|     Every substantive claim must map to preserved evidence and a reproducible forensic operation.          |
++------------------------------------------------------+-------------------------------------------------------+
+================================================================================================================
+                              END OF AGENT ZONE — HUMAN REVIEW FOLLOWS
+================================================================================================================
+
+
+                         +--------------------------------------------------------------+
+                         | 11. INVESTIGATOR REVIEW / GATE                         [H]   |
+                         |                                                              |
+                         | Human investigator can:                                      |
+                         | • CONFIRM                                                    |
+                         | • REQUEST MORE EVIDENCE                                      |
+                         | • REDIRECT INVESTIGATION                                     |
+                         |                                                              |
+                         | Request-more / redirect returns to Box 5:                   |
+                         | BOUNDED AI INVESTIGATION.                                   |
+                         +------------------------------+-------------------------------+
+                                                        |
+                                                  (confirmed)
+                                                        |
+                                                        v
+                         +--------------------------------------------------------------+
+                         | 12. FORENSIC REPORT                                   [A/H] |
+                         |     (Reporting)                                              |
+                         |                                                              |
+                         | • Finding                    • Reasoning                     |
+                         | • Taxonomy classification    • Confidence / uncertainty     |
+                         | • Supporting artifacts       • Limitations                  |
+                         | • Contradicting artifacts    • Human verification record    |
+                         | • Timeline                   • Correlations                 |
+                         |                                                              |
+                         | Structured for applicable forensic reporting requirements.  |
+                         +--------------------------------------------------------------+
+
+
+==============================================================
+BOX LABEL / NUMBERING REFERENCE
+==============================================================
+
+1.  SCOPE-SETTING                                      [H]
+2.  ACQUISITION + PRESERVATION                        [S]
+3.  BROAD ARTIFACT COLLECTION + NORMALIZATION         [S]
+4.  EVIDENCE PROCESSING (TRIAGE + DISTILLATION)       [S]
+    4A. LIGHTWEIGHT TRIAGE
+    4B. EVIDENCE DISTILLATION
+5.  BOUNDED AI INVESTIGATION                          [A]
+    5.1 CASE / EVIDENCE MEMORY
+    5.2 HYPOTHESIS GENERATION / REVISION (5W1H)
+    5.3 INVESTIGATION PLANNING
+    5.4 TOOL SELECTION + SCHEMA VALIDATION GATE
+    5.5 TARGETED EVIDENCE RETRIEVAL
+    5.6 CORRELATION + CONSISTENCY
+    5.7 ALTERNATIVE-HYPOTHESIS CHECK (ACH)
+    5.8 SELF-VERIFICATION
+6.  ANTI-FORENSIC BEHAVIOR CLASSIFICATION             [A]
+7.  EVIDENCE ATTRIBUTION + SYNTHESIS                  [A]
+8.  INTEGRITY + CONSISTENCY ASSESSMENT                [A]
+9.  TIMELINE RECONSTRUCTION                           [A]
+10. EVIDENCE-GROUNDED EXPLANATION                     [A]
+11. INVESTIGATOR REVIEW / GATE                        [H]
+12. FORENSIC REPORT                                   [A/H]
+
+SUPPORTING COMPONENTS (not numbered stages):
+- DOMAIN KNOWLEDGE BASE / RAG (positioned beside Box 5; feeds domain context to the agent)
+- AUDIT EVIDENCE STORE (shown inside Box 5.5, connected to its FULL RAW branch)
+
+==============================================================
+RESEARCH QUESTIONS
+==============================================================
+
+RQ1 — Effectiveness
+Can the system detect and classify anti-forensic behavior from mobile forensic evidence?
+
+RQ2 — Investigation & Evidence Reconstruction
+Can the agent reason across heterogeneous mobile forensic evidence to detect and reconstruct anti-forensic activity when direct evidence is absent, altered, or inconsistent, and produce evidence-grounded findings?
+
+RQ3 — Efficiency & Reliability
+Can bounded agentic investigation improve investigation efficiency while maintaining reliable, reproducible, and evidence-grounded conclusions?
+
+RQ4 — Robustness to unseen anti-forensic behavior
+How robustly can the proposed system investigate anti-forensic behaviors that are not represented in its prior knowledge base?
+
+
+==============================================================
+ARCHITECTURAL PRINCIPLES
+==============================================================
+
+1. Evidence -> reasoning -> conclusion.
+2. Triage prioritizes; it does not decide.
+3. Reduce what the LLM sees, not what the evidence contains.
+4. Missing evidence does not prove deletion.
+5. Knowledge informs; case evidence establishes.
+6. The agent hypothesizes; forensic tools verify.
+7. Classification follows investigation.
+8. Human investigator retains the review/confirmation role.
+9. Use a bounded agent with controlled, allow-listed tools.
+10. Preserve complete raw evidence and provide projected evidence for agent reasoning.
+11. Keep case-specific investigation memory separate from persistent domain knowledge.
+12. Keep the Audit Evidence Store separate from both memory systems.
+13. Distillation processes all collected artifacts, not only triage candidates.
+14. Every substantive conclusion must be traceable to preserved evidence and a reproducible forensic operation.
+15. Use the implemented taxonomy: AW / TO / DH / PIA / Unclassified.
+16. Encryption is included under DH. AT and AAF are out of scope.
+
+
+==============================================================
+CHANGE LOG
+==============================================================
+
+1. Merged former Lightweight Triage and Evidence Distillation into Box 4, with separate 4A/4B functions.
+2. Both 4A and 4B receive Box 3 outputs; distillation processes all collected artifacts.
+3. Bounded AI Investigation is Box 5, with substeps 5.1-5.8.
+4. Restored the Knowledge Base / RAG to the LEFT of the bounded AI investigation, matching the earlier diagram layout.
+5. Connected Knowledge Base / RAG directly to Box 5 as contextual domain knowledge.
+6. Placed the Audit Evidence Store within Box 5.5 and connected it to the FULL RAW branch; PROJECTED evidence continues to Box 5.6.
+7. Kept PROJECTED evidence flowing from Box 5.5 into Box 5.6 for agent reasoning.
+8. Kept the Audit Evidence Store separate from Case / Evidence Memory and Domain Knowledge Base / RAG.
+9. Kept Boxes 5-10 inside the Agent Zone; separated Boxes 11 and 12 below the zone, as in the earlier layout.
+10. Corrected taxonomy to AW / TO / DH / PIA / Unclassified; encryption is included under DH; AT and AAF are out of scope.
+11. Retained the consolidated four research questions.
+
+END OF UPDATED BOXED PIPELINE
